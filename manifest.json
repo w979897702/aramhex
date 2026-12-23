@@ -2,8 +2,8 @@
  "encoding": "gzip",
  "files": {
   "AramHex.exe": {
-   "sha256": "2d2a063c11584154cd385806e53153fc8611022ac82a3ca6f0c3bab5079639c7",
-   "size": 8629375
+   "sha256": "325b0d45d99358bdc9ce584fb87cc4cbb4f11d0ef0213f0fbbda9790cb4e8007",
+   "size": 8878290
   },
   "_internal/PIL/_imaging.cp313-win_amd64.pyd": {
    "sha256": "88756e8e0e3f6180e518da25d379597c861e2d20d716ef001894789b515c1777",
@@ -178,59 +178,63 @@
    "size": 557416
   },
   "_internal/_asyncio.pyd": {
-   "sha256": "6654dfbf4cc92609801f35022acaddd3fc19e6c777b7771b0f0a68f5813889a8",
+   "sha256": "0e53f227048492830bf0328bbc3bebc336268821c88c1da1ba1711855b51cd01",
    "size": 72928
   },
   "_internal/_bz2.pyd": {
-   "sha256": "6da4d453852346299e983b458f3ec2f0db3b5f765998ba3f45c91b4a1549037b",
+   "sha256": "0adf0680f54eec173401230df0aa561aa188c7f4d40e5f2ba790d333c6057d8d",
    "size": 86752
   },
   "_internal/_ctypes.pyd": {
-   "sha256": "5bcddf4c374c4d247e1e4a61f3347159c36c5785fe43bdae11a4e6c9ea2c0166",
+   "sha256": "487d9041455132d74ed26c0eae514675c31010a926db0cd6c6f391fcccc66c42",
    "size": 134368
   },
   "_internal/_decimal.pyd": {
-   "sha256": "eeb278dfbdb305bb5af916ed79e878943e25dc4bd6e99ec17abb7b3fd9f935d5",
-   "size": 286944
+   "sha256": "7e8e5d026e22be2669b2ac6175fece6b7fbe2faf1e456fa4785130832d244955",
+   "size": 286432
   },
   "_internal/_elementtree.pyd": {
-   "sha256": "34968e3aebdb3e89cb1472b75b04986ce1bbf27d290f4154d77649cc17c41fab",
+   "sha256": "5436c3d722e4b7709d20cb9bbb8385253337651417cc6a5d447f7b9e8a9da7a9",
    "size": 136416
   },
   "_internal/_hashlib.pyd": {
-   "sha256": "4d3eb9d9492d626c7bb10cfe5ab233a9195ec7b27e92b465b287e7a24fc8266c",
+   "sha256": "fc9075f3a836fdcbb826b541f4d1e9382d84c73f830f5f51f8ca3b9ccb9d42cb",
    "size": 69344
   },
   "_internal/_lzma.pyd": {
-   "sha256": "2b4dcb12c0420ffced4b91968ae4eff6cb585f0f07490160c6da47da63064a99",
+   "sha256": "09596ee41dadfabe006429f1cbb7505a3006daa80206ae2dd2d0d8d5936b6229",
    "size": 159456
   },
   "_internal/_multiprocessing.pyd": {
-   "sha256": "5017bb9dd0d5ab6d7c0f007763d7906d33464f0b436ac6577f1f4fffd5c98986",
+   "sha256": "56bc0f253e74f965d5565377e40737093ee084a8ca4b4347f2f6bb9c15661c6d",
    "size": 38112
   },
   "_internal/_overlapped.pyd": {
-   "sha256": "3f393b2ce1fe5973fc45e49dffcf51405fa875cdb284cf96b2f0d4b93b08765c",
+   "sha256": "b2dcaefadf6194783f24184fd074b83983091d46c6b50e88dc8a652a8569d614",
    "size": 57568
   },
   "_internal/_queue.pyd": {
-   "sha256": "79c196a0804b152fc48b4055387f4352838e41c28863a0c946e7a98137e681e1",
+   "sha256": "aa1bc394ac6ed619b2525e631665431e9fbd798cd7d8374755efed9c3d325539",
    "size": 35552
   },
   "_internal/_socket.pyd": {
-   "sha256": "c5936292083189e0675a96ddd0e38235726f1c58195cec64eb0085b9c479ddce",
+   "sha256": "03ac131ec3fa4c550d36fa7c5cad3601cbe6c8f18e1a65b9bd8a65ce1131f9e1",
    "size": 86752
   },
   "_internal/_ssl.pyd": {
-   "sha256": "30ff82a3ea0c675ddc99e6b14f71ca750f06e77d6653e2da3d7d35b7ef0fc2ed",
+   "sha256": "74bfe7a396737cf5910cf4a789d9cf4263ba6ba93c994ce8d5e2f61fa972097d",
    "size": 190688
   },
+  "_internal/_uuid.pyd": {
+   "sha256": "0d7589ac0965d1ad7b19bcdfddc726eefa5896aafa6702d68dc9ca6cd58820dc",
+   "size": 27872
+  },
   "_internal/_wmi.pyd": {
-   "sha256": "f88c322f871aef92de562278bd25c34c6e758642669d5512a22ed972840317b1",
+   "sha256": "927aab8eef564d2dee1bbcf8e11f488789f664eafb4a0d2aacd99e224be2f10a",
    "size": 39648
   },
   "_internal/base_library.zip": {
-   "sha256": "681bde66c2450eb2a1b9be7f0f067dc32276624bf16658b8697132875c9a46e9",
+   "sha256": "1ef39d5056221acd93001990e9d86c88fb30961c5cc3ed476570825d7232e0f0",
    "size": 1409453
   },
   "_internal/certifi/cacert.pem": {
@@ -252,10 +256,6 @@
   "_internal/cv2/__init__.py": {
    "sha256": "674817e87409bc589608ef9f4dd4c1a49f600b5e85ca8b106b3b0a9eab5c46cc",
    "size": 6811
-  },
-  "_internal/cv2/config-3.13.py": {
-   "sha256": "de28c7b5213cca148f09469916584611b3d66c1c8c432880259d6a3a92380213",
-   "size": 748
   },
   "_internal/cv2/config-3.py": {
    "sha256": "de28c7b5213cca148f09469916584611b3d66c1c8c432880259d6a3a92380213",
@@ -313,77 +313,117 @@
    "sha256": "8957182a9c385bfd9f3f790921de2ddc614cf91f99edbed4e9e5446a46504e32",
    "size": 1308920
   },
-  "_internal/lolhex/_official.cp313-win_amd64.pyd": {
-   "sha256": "ebd4dbb909a3231599360e6b1775065a39e686789d66adc64fb96f9488e2e32d",
-   "size": 4072448
-  },
-  "_internal/lolhex/_release.v2": {
-   "sha256": "2c280d88ff8d1fbe5d842c3eb22c0b4b855162559fb18a4e36d9d3ff8a715ef3",
-   "size": 10471
-  },
   "_internal/lolhex/data/augment_aliases.json": {
-   "sha256": "1a965827734110e8d73f1fd3c4ba6829ad5fb06fc59a43ba69ad0db20c51ca04",
-   "size": 669
+   "sha256": "4244423fe0b55fb35169f2881683fa311c43f49c711fff2838015535a52910f2",
+   "size": 941
   },
   "_internal/lolhex/data/bundled/augments.json": {
    "sha256": "3d412dc4a3420432ff28c3439193f2c2f940b398ce5f08970ebfe3412b5da421",
    "size": 14908
   },
+  "_internal/lolhex/data/bundled/bands/casual/hero_augments.json": {
+   "sha256": "a7c58f7f4ae378f4cb3b54f62c7c98e6ac831daf1f60ae623eecd7398a81c1b8",
+   "size": 2457105
+  },
+  "_internal/lolhex/data/bundled/bands/casual/hero_spells.json": {
+   "sha256": "f4d73e4cdd5c747ec084b136d9907081f71128c37a05475322874ea93773a2ac",
+   "size": 440551
+  },
+  "_internal/lolhex/data/bundled/bands/casual/heroes.json": {
+   "sha256": "29c5e827713a282176dc5ea8d56519d5601c3fef1d8e4298ee924314da818ab6",
+   "size": 32110
+  },
+  "_internal/lolhex/data/bundled/bands/high/hero_augments.json": {
+   "sha256": "e0a5c6f3252981e33f4604098b37c469e3c540513c703df2c2b62eeb7defde59",
+   "size": 2334329
+  },
+  "_internal/lolhex/data/bundled/bands/high/hero_spells.json": {
+   "sha256": "684bf6e81052926b180bb71df955702123ef30787c2cac6f3a7f461943e08633",
+   "size": 276591
+  },
+  "_internal/lolhex/data/bundled/bands/high/heroes.json": {
+   "sha256": "333fdc4e9bcfa57bac332dd1e1c6e4373533948ce49a9dcdc18bad0f5e9ca28d",
+   "size": 31863
+  },
+  "_internal/lolhex/data/bundled/bands/mid/hero_augments.json": {
+   "sha256": "6453e3267a81037da725896d8383d68e8b5cb532200362fe822559ebedc069e4",
+   "size": 2433092
+  },
+  "_internal/lolhex/data/bundled/bands/mid/hero_spells.json": {
+   "sha256": "f3a6fa3da70d254b45e4d1ca9cc5b6ec6e28409d697d692f607fae74f6c7f8fc",
+   "size": 385485
+  },
+  "_internal/lolhex/data/bundled/bands/mid/heroes.json": {
+   "sha256": "35a67bdfe00d7d08f4ec176b12e956f0000b1ee28e9678195ee0a029280e0908",
+   "size": 32075
+  },
+  "_internal/lolhex/data/bundled/bands/top/hero_augments.json": {
+   "sha256": "e0a5c6f3252981e33f4604098b37c469e3c540513c703df2c2b62eeb7defde59",
+   "size": 2334329
+  },
+  "_internal/lolhex/data/bundled/bands/top/hero_spells.json": {
+   "sha256": "684bf6e81052926b180bb71df955702123ef30787c2cac6f3a7f461943e08633",
+   "size": 276591
+  },
+  "_internal/lolhex/data/bundled/bands/top/heroes.json": {
+   "sha256": "333fdc4e9bcfa57bac332dd1e1c6e4373533948ce49a9dcdc18bad0f5e9ca28d",
+   "size": 31863
+  },
   "_internal/lolhex/data/bundled/core_builds.json": {
-   "sha256": "dc6b3ddd3c31b5262b05d7be188c10ec9dfa31625044c64a81e52da7419f0a68",
-   "size": 95426
+   "sha256": "2df35d156fa9e807b850b0763e85eec50056cb155091a99a830a4290df3b98b1",
+   "size": 94457
   },
   "_internal/lolhex/data/bundled/equipment_heroes.json": {
-   "sha256": "632c9be75660c5a80fe44dff81720e6c5f5e1213d036ad6f86ab3d1d8a6f9260",
-   "size": 16649
+   "sha256": "a9241dedf5379c25b89ffbf7511d03b1126324aef608fa4a5004347886170da8",
+   "size": 16888
   },
   "_internal/lolhex/data/bundled/equipment_recommendation_heroes.json": {
-   "sha256": "343197d6970f744ceccbc6967d7879a3e29e962133367dd6618960cea2bd0fd4",
-   "size": 16593
+   "sha256": "769b93ada3516b67af76c1534b6309f91733b4f13831af42f3b196978414c614",
+   "size": 16808
   },
   "_internal/lolhex/data/bundled/hero_augment_items.json": {
-   "sha256": "1346136ea56095ef848b72f8ea8d6c41a7b00cf132f1a9b46351ef6065e040ce",
-   "size": 99521
+   "sha256": "8f42c9f93bb9cb442f60bb35ebccec45b370e199d6ddc160f40d7ee8dd4ab404",
+   "size": 155099
   },
   "_internal/lolhex/data/bundled/hero_augments.json": {
-   "sha256": "4e36d884c31984e8bc755bebc5f618f653f2e30b22da99f51c802866364d1c79",
-   "size": 2408553
+   "sha256": "2a94fa743cc16357f8102c96ea1bf6b533e252df3e569bbcdf82ccbb6fe60399",
+   "size": 2527868
   },
   "_internal/lolhex/data/bundled/hero_item_holdings.json": {
-   "sha256": "6b9e312bbf5603a9e5558f2ea8a07e8810d4c51d5ed6084ad1b6ad8a7f017827",
-   "size": 3151344
+   "sha256": "cfbefc6c47d29272c493321db75c1bc199dabba6fb9b808f7797a0eae9b182b9",
+   "size": 3263883
   },
   "_internal/lolhex/data/bundled/hero_item_recommendations.json": {
-   "sha256": "7c21da9ccf4a287d322e220f90ae454fd6a14dee7f6ac191ad2134f2dce3025e",
-   "size": 1738390
+   "sha256": "b05cae496fe9364fa0bdd06243581cc0c239daeaab85bfe71f7e918111dac245",
+   "size": 1810660
   },
   "_internal/lolhex/data/bundled/hero_items.json": {
-   "sha256": "7c21da9ccf4a287d322e220f90ae454fd6a14dee7f6ac191ad2134f2dce3025e",
-   "size": 1738390
+   "sha256": "b05cae496fe9364fa0bdd06243581cc0c239daeaab85bfe71f7e918111dac245",
+   "size": 1810660
   },
   "_internal/lolhex/data/bundled/hero_items_raw.json": {
-   "sha256": "04a82b421ac9e824638316436f329577bb48bceac7972fe8669bf442d85d80c3",
-   "size": 1859790
+   "sha256": "0a6a6406204ad4fe5147320882e55a1f5fd08ce42bb0bbced64ab149a1493ed8",
+   "size": 1925663
   },
   "_internal/lolhex/data/bundled/hero_spells.json": {
-   "sha256": "c68db77fc651153e380d0d5f06dea1f92c663eec713900e56648bc27027db11f",
-   "size": 419527
+   "sha256": "d17207eb2918ad260ebb513f5368f88d0150491a51065336d3b0891a7dda742b",
+   "size": 458518
   },
   "_internal/lolhex/data/bundled/heroes.json": {
-   "sha256": "eafcfc25a8fc7c6f473bb197b5d7d979838ab7f5f2b14a75372781893383fabb",
-   "size": 32009
+   "sha256": "9a10009fa20c87759c09d518c7483482bf8332ce9e78b88f6072e6fb5204da7d",
+   "size": 32255
   },
   "_internal/lolhex/data/bundled/item_metadata.json": {
    "sha256": "fabb404c1cf2dfffe0f61c78b98f48be1924bd1bfdabf5fb7a7d1d0dc7f93795",
    "size": 69831
   },
   "_internal/lolhex/data/bundled/latest.json": {
-   "sha256": "131ac7710043e9624abe71093964361cb4175b86c3d77af7f3a1c175a0518ae3",
-   "size": 2566
+   "sha256": "773f584bc2c11f9a6f72ec901f23665686f96578661d2ed2fc2cce76e461c84e",
+   "size": 4231
   },
   "_internal/lolhex/data/bundled/meta.json": {
-   "sha256": "4f91c8ed3f5c3f91c9b857481c0515f8c1e6e8a9c73a3da7fbdfa6a2a16c47ad",
-   "size": 6510
+   "sha256": "886ad573b10c50abab048f564c305284bfc5f9d1cbee393b6b6f8225ad74f5e9",
+   "size": 10017
   },
   "_internal/lolhex/data/cacert.pem": {
    "sha256": "2fc5fe8459eaac7089e8f5cd69e9c29213f53ad348c157ff2ac03fd5fd5bc3ce",
@@ -393,37 +433,29 @@
    "sha256": "12b682ead6343f07d78c5111509593f7b50164f3386e13e54bb62cc475135a7a",
    "size": 647588
   },
-  "_internal/lolhex/data/hero_aliases.json": {
-   "sha256": "30336d4b8dd786a1fc6ea2ed62db8c6ca99a6e6db13e5ec379c1f554dfda1544",
-   "size": 7038
-  },
   "_internal/lolhex/data/hero_bundled.json": {
-   "sha256": "5b1dd18b9e8c3047dd8c6386359b61438a1a2249e21ad4245e5607ff6d7debaf",
-   "size": 884307
+   "sha256": "980757d319d35444dfae7e0b6cd8f3fca302db38dbe2fa26aa2d4332fa77b9f4",
+   "size": 829617
   },
   "_internal/lolhex/data/hero_icons.json": {
    "sha256": "62496803cc1434b73983167499cb408437c4eaea4bbb325ba1c50d052a966d71",
    "size": 4378783
   },
   "_internal/lolhex/data/hero_nicknames.json": {
-   "sha256": "bb6a6aeed1c3f2ad46c0fd5b2843d12ce4d2c924edb76dd8ee6f196ff3875b1f",
-   "size": 6438
+   "sha256": "3417867c39a1cc15685022ba1a48bb5999ab7a726446cd1abc270674bf174307",
+   "size": 6815
   },
   "_internal/lolhex/data/i18n.json": {
-   "sha256": "a2e292203dfb3af992050e24efe94b59835f373de7f6fc34111fab6ace528b62",
-   "size": 90814
+   "sha256": "fa2fd9b96b98772cb8d1c03dd27181435a127fc6d0c03367c474d1036004821e",
+   "size": 93626
   },
   "_internal/lolhex/data/item_icons.json": {
    "sha256": "5ed68b67f4cfe91cc0cd9cf29a34b763bd202c271c7cd9a99e82e02a153d33ee",
    "size": 6362489
   },
   "_internal/lolhex/data/static_bundled.json": {
-   "sha256": "f0e39d634fe8e59064290a2848df5493f340c078f201ed1bcf42841197665322",
-   "size": 237334
-  },
-  "_internal/lolhex/tls-licenses.txt": {
-   "sha256": "954785a65ccb2d8729691386a2769fe432224296e3112b9d66cf9f5e052cbc0f",
-   "size": 35919
+   "sha256": "556136f4ef31b50372fbe0988cfc461ebde91d137d14bca9df33760f639f3047",
+   "size": 237325
   },
   "_internal/lolhex/ui/check.png": {
    "sha256": "bfed5c37c3315d83dc163069c4278405fc955472aef0f8da037916f3262e082b",
@@ -454,8 +486,8 @@
    "size": 32251
   },
   "_internal/msvcp140.dll": {
-   "sha256": "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde",
-   "size": 575056
+   "sha256": "dc1a23807996fa7876a73df67568e1d447e11c100bdcd55bd93c16102b342264",
+   "size": 652224
   },
   "_internal/numpy-2.5.3.dist-info/DELVEWHEEL": {
    "sha256": "227ef1899db659002e9441b560a9ad0ff065bf8ee0ba1626060f2fb4f62175b5",
@@ -470,7 +502,7 @@
    "size": 6635
   },
   "_internal/numpy-2.5.3.dist-info/RECORD": {
-   "sha256": "c1e72304493afe04e9c79910938fa58267a5dbba177f6ec6023ead970596ce1a",
+   "sha256": "cf424a3fee634e5d17c3b80932431d35be868b2743bd3bb5be2f868f699a4297",
    "size": 113358
   },
   "_internal/numpy-2.5.3.dist-info/REQUESTED": {
@@ -630,16 +662,48 @@
    "size": 222208
   },
   "_internal/pyexpat.pyd": {
-   "sha256": "3865fae84ff0f274c049e737731cd8aa184fae208af5b4c0d0cfc42a38f79cea",
+   "sha256": "4095f444c5d0fe9d24c1a46a8630459f8488c5392dc82be9af67f4045ea9c368",
    "size": 200416
   },
   "_internal/python3.dll": {
-   "sha256": "a1a32b2475675e784d9b34d33d3a8f3e4afaa563da1feb784b0dd69fc4d8f9dc",
+   "sha256": "a45d898ba8b796f1883fc2fcd55e4736163dfb7cea825d52e3477f1957dfb45a",
    "size": 72416
   },
   "_internal/python313.dll": {
-   "sha256": "3b29bf9ff39bed8f660f5b935f19657f7ce7f145009851741b11364f6ebcb862",
-   "size": 6142176
+   "sha256": "26026530507a7389e7892ce130e7c1753b32a2df03ec3721d45ad8c1705d40eb",
+   "size": 6142688
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/DELVEWHEEL": {
+   "sha256": "fe8d7bbde149328f0ae48a6541303eab6ef9b606ec05562100951da9d85d4b7d",
+   "size": 409
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/INSTALLER": {
+   "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
+   "size": 4
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/METADATA": {
+   "sha256": "f1e04d5508594b145d98fc8ccfb434f668f315cedc873749a5248c67cd4cbf9a",
+   "size": 12175
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/RECORD": {
+   "sha256": "578e223a5f678cb1ac1736c94866c7d2d9f2316452149b20ca70ea74f6142fc5",
+   "size": 8503
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/REQUESTED": {
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "size": 0
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/WHEEL": {
+   "sha256": "757cf9dd45ffc15ac4354de983b2230479754df0131748ca497b500edac59cbc",
+   "size": 105
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/entry_points.txt": {
+   "sha256": "866661a89859c6bccaa5ab3ab5bfe400a50413df79dabe20aa424e57ababbedd",
+   "size": 71
+  },
+  "_internal/rapidfuzz-3.14.6.dist-info/licenses/LICENSE": {
+   "sha256": "f34ccdffdff56fc417785915eedf18601d5479755df3c472b2c754c29802d683",
+   "size": 1092
   },
   "_internal/rapidfuzz/_feature_detector_cpp.cp313-win_amd64.pyd": {
    "sha256": "98c22cc6270dc07f2ac119d3447b1cd2f1353176702c0f2b06683b6b982d8f7f",
@@ -710,7 +774,7 @@
    "size": 0
   },
   "_internal/select.pyd": {
-   "sha256": "17df388a7aa42e7f066b80aa4f77cbbba9286495e6f3508425806be6766d122b",
+   "sha256": "f2b8f6008d9e8697700b73fd645a76d83e096e8214a6e31e644de32f56122f6a",
    "size": 32992
   },
   "_internal/setuptools/_vendor/jaraco/text/Lorem ipsum.txt": {
@@ -762,12 +826,8 @@
    "size": 57366
   },
   "_internal/tqdm-4.70.1.dist-info/RECORD": {
-   "sha256": "72c49869c6d453c0e9b8f31927f330421ff0b6be3eb889c8d4f496493d601a0a",
-   "size": 4637
-  },
-  "_internal/tqdm-4.70.1.dist-info/REQUESTED": {
-   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-   "size": 0
+   "sha256": "320845e226f76dcf98c3a28118a764f394aea308a3cdbbebf74653520d1ca2f7",
+   "size": 4551
   },
   "_internal/tqdm-4.70.1.dist-info/WHEEL": {
    "sha256": "61532836a2b3111b7ec23519c09df7c41180c27165fb872a6d8913b566b88ad1",
@@ -786,16 +846,16 @@
    "size": 5
   },
   "_internal/unicodedata.pyd": {
-   "sha256": "d113047658f92d893bf4ee2da81ffbd624ec5c485733c02e116fac1b9a1b964c",
+   "sha256": "541f46cf1ab49239b008a563eee6762086c7288f64631cb5cf59451cf22fc70c",
    "size": 712416
   },
   "_internal/vcruntime140.dll": {
-   "sha256": "02c6aa0e6e624411a9f19b0360a7865ab15908e26024510e5c38a9c08362c35a",
-   "size": 119888
+   "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7",
+   "size": 178616
   },
   "_internal/vcruntime140_1.dll": {
-   "sha256": "7dd9aa02e271c68ca6d5f18d651d23a15d7259715af43326578f7dde27f37637",
-   "size": 49640
+   "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e",
+   "size": 50112
   },
   "_internal/yaml/_yaml.cp313-win_amd64.pyd": {
    "sha256": "8a747bb4bb166b3caf53c5ee91931eb1317cc3ad617f18dcd12dd8c181ced226",
@@ -803,37 +863,44 @@
   }
  },
  "packed": {
-  "AramHex.exe": 8493323,
-  "_internal/base_library.zip": 424220,
-  "_internal/cv2/config-3.13.py": 379,
-  "_internal/lolhex/_official.cp313-win_amd64.pyd": 1981241,
-  "_internal/lolhex/_release.v2": 6496,
-  "_internal/lolhex/data/augment_aliases.json": 452,
+  "AramHex.exe": 8689440,
+  "_internal/base_library.zip": 423534,
+  "_internal/lolhex/data/augment_aliases.json": 600,
   "_internal/lolhex/data/bundled/augments.json": 3248,
-  "_internal/lolhex/data/bundled/core_builds.json": 17831,
-  "_internal/lolhex/data/bundled/equipment_heroes.json": 2903,
-  "_internal/lolhex/data/bundled/equipment_recommendation_heroes.json": 2861,
-  "_internal/lolhex/data/bundled/hero_augment_items.json": 6984,
-  "_internal/lolhex/data/bundled/hero_augments.json": 313467,
-  "_internal/lolhex/data/bundled/hero_item_holdings.json": 364268,
-  "_internal/lolhex/data/bundled/hero_item_recommendations.json": 188915,
-  "_internal/lolhex/data/bundled/hero_items.json": 188915,
-  "_internal/lolhex/data/bundled/hero_items_raw.json": 208871,
-  "_internal/lolhex/data/bundled/hero_spells.json": 38139,
-  "_internal/lolhex/data/bundled/heroes.json": 7387,
+  "_internal/lolhex/data/bundled/bands/casual/hero_augments.json": 323957,
+  "_internal/lolhex/data/bundled/bands/casual/hero_spells.json": 42427,
+  "_internal/lolhex/data/bundled/bands/casual/heroes.json": 7443,
+  "_internal/lolhex/data/bundled/bands/high/hero_augments.json": 294805,
+  "_internal/lolhex/data/bundled/bands/high/hero_spells.json": 21157,
+  "_internal/lolhex/data/bundled/bands/high/heroes.json": 7265,
+  "_internal/lolhex/data/bundled/bands/mid/hero_augments.json": 319788,
+  "_internal/lolhex/data/bundled/bands/mid/hero_spells.json": 32463,
+  "_internal/lolhex/data/bundled/bands/mid/heroes.json": 7430,
+  "_internal/lolhex/data/bundled/bands/top/hero_augments.json": 294805,
+  "_internal/lolhex/data/bundled/bands/top/hero_spells.json": 21157,
+  "_internal/lolhex/data/bundled/bands/top/heroes.json": 7265,
+  "_internal/lolhex/data/bundled/core_builds.json": 17051,
+  "_internal/lolhex/data/bundled/equipment_heroes.json": 3030,
+  "_internal/lolhex/data/bundled/equipment_recommendation_heroes.json": 2989,
+  "_internal/lolhex/data/bundled/hero_augment_items.json": 12532,
+  "_internal/lolhex/data/bundled/hero_augments.json": 337544,
+  "_internal/lolhex/data/bundled/hero_item_holdings.json": 407446,
+  "_internal/lolhex/data/bundled/hero_item_recommendations.json": 214729,
+  "_internal/lolhex/data/bundled/hero_items.json": 214729,
+  "_internal/lolhex/data/bundled/hero_items_raw.json": 235971,
+  "_internal/lolhex/data/bundled/hero_spells.json": 46401,
+  "_internal/lolhex/data/bundled/heroes.json": 7534,
   "_internal/lolhex/data/bundled/item_metadata.json": 7164,
-  "_internal/lolhex/data/bundled/latest.json": 1283,
-  "_internal/lolhex/data/bundled/meta.json": 3155,
+  "_internal/lolhex/data/bundled/latest.json": 1776,
+  "_internal/lolhex/data/bundled/meta.json": 4612,
   "_internal/lolhex/data/cacert.pem": 129182,
   "_internal/lolhex/data/client_icons.json": 383295,
-  "_internal/lolhex/data/hero_aliases.json": 2525,
-  "_internal/lolhex/data/hero_bundled.json": 99719,
+  "_internal/lolhex/data/hero_bundled.json": 102783,
   "_internal/lolhex/data/hero_icons.json": 3301379,
-  "_internal/lolhex/data/hero_nicknames.json": 2447,
-  "_internal/lolhex/data/i18n.json": 30968,
+  "_internal/lolhex/data/hero_nicknames.json": 2580,
+  "_internal/lolhex/data/i18n.json": 31872,
   "_internal/lolhex/data/item_icons.json": 4681870,
-  "_internal/lolhex/data/static_bundled.json": 50204,
-  "_internal/lolhex/tls-licenses.txt": 9284,
+  "_internal/lolhex/data/static_bundled.json": 50210,
   "_internal/lolhex/ui/check.png": 243,
   "_internal/lolhex/ui/check@2x.png": 373,
   "_internal/lolhex/ui/check@3x.png": 501,
@@ -841,11 +908,11 @@
   "_internal/lolhex/ui/chevron@2x.png": 428,
   "_internal/lolhex/ui/chevron@3x.png": 521,
   "_internal/lolhex/ui/icon.png": 31871,
-  "_internal/msvcp140.dll": 184661,
+  "_internal/msvcp140.dll": 204043,
   "_internal/numpy-2.5.3.dist-info/DELVEWHEEL": 232,
   "_internal/numpy-2.5.3.dist-info/INSTALLER": 24,
   "_internal/numpy-2.5.3.dist-info/METADATA": 2631,
-  "_internal/numpy-2.5.3.dist-info/RECORD": 44158,
+  "_internal/numpy-2.5.3.dist-info/RECORD": 44159,
   "_internal/numpy-2.5.3.dist-info/REQUESTED": 20,
   "_internal/numpy-2.5.3.dist-info/WHEEL": 100,
   "_internal/numpy-2.5.3.dist-info/entry_points.txt": 152,
@@ -866,24 +933,135 @@
   "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/philox/LICENSE.md": 819,
   "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md": 781,
   "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md": 258,
+  "_internal/rapidfuzz-3.14.6.dist-info/DELVEWHEEL": 204,
+  "_internal/rapidfuzz-3.14.6.dist-info/INSTALLER": 24,
+  "_internal/rapidfuzz-3.14.6.dist-info/METADATA": 4083,
+  "_internal/rapidfuzz-3.14.6.dist-info/RECORD": 3252,
+  "_internal/rapidfuzz-3.14.6.dist-info/REQUESTED": 20,
+  "_internal/rapidfuzz-3.14.6.dist-info/WHEEL": 118,
+  "_internal/rapidfuzz-3.14.6.dist-info/entry_points.txt": 73,
+  "_internal/rapidfuzz-3.14.6.dist-info/licenses/LICENSE": 658,
   "_internal/tqdm-4.70.1.dist-info/INSTALLER": 24,
   "_internal/tqdm-4.70.1.dist-info/METADATA": 18152,
-  "_internal/tqdm-4.70.1.dist-info/RECORD": 2104,
-  "_internal/tqdm-4.70.1.dist-info/REQUESTED": 20,
+  "_internal/tqdm-4.70.1.dist-info/RECORD": 2060,
   "_internal/tqdm-4.70.1.dist-info/WHEEL": 110,
   "_internal/tqdm-4.70.1.dist-info/entry_points.txt": 56,
   "_internal/tqdm-4.70.1.dist-info/licenses/LICENCE": 1116,
   "_internal/tqdm-4.70.1.dist-info/top_level.txt": 25,
-  "_internal/vcruntime140.dll": 57846,
-  "_internal/vcruntime140_1.dll": 26339
+  "_internal/vcruntime140.dll": 85104,
+  "_internal/vcruntime140_1.dll": 26602
+ },
+ "packs": {
+  "pack-full.zip": {
+   "files": [
+    "AramHex.exe",
+    "_internal/base_library.zip",
+    "_internal/lolhex/data/augment_aliases.json",
+    "_internal/lolhex/data/bundled/augments.json",
+    "_internal/lolhex/data/bundled/bands/casual/hero_augments.json",
+    "_internal/lolhex/data/bundled/bands/casual/hero_spells.json",
+    "_internal/lolhex/data/bundled/bands/casual/heroes.json",
+    "_internal/lolhex/data/bundled/bands/high/hero_augments.json",
+    "_internal/lolhex/data/bundled/bands/high/hero_spells.json",
+    "_internal/lolhex/data/bundled/bands/high/heroes.json",
+    "_internal/lolhex/data/bundled/bands/mid/hero_augments.json",
+    "_internal/lolhex/data/bundled/bands/mid/hero_spells.json",
+    "_internal/lolhex/data/bundled/bands/mid/heroes.json",
+    "_internal/lolhex/data/bundled/bands/top/hero_augments.json",
+    "_internal/lolhex/data/bundled/bands/top/hero_spells.json",
+    "_internal/lolhex/data/bundled/bands/top/heroes.json",
+    "_internal/lolhex/data/bundled/core_builds.json",
+    "_internal/lolhex/data/bundled/equipment_heroes.json",
+    "_internal/lolhex/data/bundled/equipment_recommendation_heroes.json",
+    "_internal/lolhex/data/bundled/hero_augment_items.json",
+    "_internal/lolhex/data/bundled/hero_augments.json",
+    "_internal/lolhex/data/bundled/hero_item_holdings.json",
+    "_internal/lolhex/data/bundled/hero_item_recommendations.json",
+    "_internal/lolhex/data/bundled/hero_items.json",
+    "_internal/lolhex/data/bundled/hero_items_raw.json",
+    "_internal/lolhex/data/bundled/hero_spells.json",
+    "_internal/lolhex/data/bundled/heroes.json",
+    "_internal/lolhex/data/bundled/item_metadata.json",
+    "_internal/lolhex/data/bundled/latest.json",
+    "_internal/lolhex/data/bundled/meta.json",
+    "_internal/lolhex/data/cacert.pem",
+    "_internal/lolhex/data/client_icons.json",
+    "_internal/lolhex/data/hero_bundled.json",
+    "_internal/lolhex/data/hero_icons.json",
+    "_internal/lolhex/data/hero_nicknames.json",
+    "_internal/lolhex/data/i18n.json",
+    "_internal/lolhex/data/item_icons.json",
+    "_internal/lolhex/data/static_bundled.json",
+    "_internal/lolhex/ui/check.png",
+    "_internal/lolhex/ui/check@2x.png",
+    "_internal/lolhex/ui/check@3x.png",
+    "_internal/lolhex/ui/chevron.png",
+    "_internal/lolhex/ui/chevron@2x.png",
+    "_internal/lolhex/ui/chevron@3x.png",
+    "_internal/lolhex/ui/icon.png",
+    "_internal/msvcp140.dll",
+    "_internal/numpy-2.5.3.dist-info/DELVEWHEEL",
+    "_internal/numpy-2.5.3.dist-info/INSTALLER",
+    "_internal/numpy-2.5.3.dist-info/METADATA",
+    "_internal/numpy-2.5.3.dist-info/RECORD",
+    "_internal/numpy-2.5.3.dist-info/REQUESTED",
+    "_internal/numpy-2.5.3.dist-info/WHEEL",
+    "_internal/numpy-2.5.3.dist-info/entry_points.txt",
+    "_internal/numpy-2.5.3.dist-info/licenses/LICENSE.txt",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/src/highway/LICENSE",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/_core/src/umath/svml/LICENSE",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/fft/pocketfft/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/linalg/lapack_lite/LICENSE.txt",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/ma/LICENSE",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/distributions/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/mt19937/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/pcg64/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/philox/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/sfc64/LICENSE.md",
+    "_internal/numpy-2.5.3.dist-info/licenses/numpy/random/src/splitmix64/LICENSE.md",
+    "_internal/rapidfuzz-3.14.6.dist-info/DELVEWHEEL",
+    "_internal/rapidfuzz-3.14.6.dist-info/INSTALLER",
+    "_internal/rapidfuzz-3.14.6.dist-info/METADATA",
+    "_internal/rapidfuzz-3.14.6.dist-info/RECORD",
+    "_internal/rapidfuzz-3.14.6.dist-info/REQUESTED",
+    "_internal/rapidfuzz-3.14.6.dist-info/WHEEL",
+    "_internal/rapidfuzz-3.14.6.dist-info/entry_points.txt",
+    "_internal/rapidfuzz-3.14.6.dist-info/licenses/LICENSE",
+    "_internal/tqdm-4.70.1.dist-info/INSTALLER",
+    "_internal/tqdm-4.70.1.dist-info/METADATA",
+    "_internal/tqdm-4.70.1.dist-info/RECORD",
+    "_internal/tqdm-4.70.1.dist-info/WHEEL",
+    "_internal/tqdm-4.70.1.dist-info/entry_points.txt",
+    "_internal/tqdm-4.70.1.dist-info/licenses/LICENCE",
+    "_internal/tqdm-4.70.1.dist-info/top_level.txt",
+    "_internal/vcruntime140.dll",
+    "_internal/vcruntime140_1.dll"
+   ],
+   "sha256": "90602051dacecccf5e5c3a46e0bcab46adffba64dc6f8f22cbd5b6ab182a67d2",
+   "size": 21169810
+  }
  },
  "patchable": [
   "_internal/base_library.zip",
-  "_internal/cv2/config-3.13.py",
-  "_internal/lolhex/_official.cp313-win_amd64.pyd",
-  "_internal/lolhex/_release.v2",
   "_internal/lolhex/data/augment_aliases.json",
   "_internal/lolhex/data/bundled/augments.json",
+  "_internal/lolhex/data/bundled/bands/casual/hero_augments.json",
+  "_internal/lolhex/data/bundled/bands/casual/hero_spells.json",
+  "_internal/lolhex/data/bundled/bands/casual/heroes.json",
+  "_internal/lolhex/data/bundled/bands/high/hero_augments.json",
+  "_internal/lolhex/data/bundled/bands/high/hero_spells.json",
+  "_internal/lolhex/data/bundled/bands/high/heroes.json",
+  "_internal/lolhex/data/bundled/bands/mid/hero_augments.json",
+  "_internal/lolhex/data/bundled/bands/mid/hero_spells.json",
+  "_internal/lolhex/data/bundled/bands/mid/heroes.json",
+  "_internal/lolhex/data/bundled/bands/top/hero_augments.json",
+  "_internal/lolhex/data/bundled/bands/top/hero_spells.json",
+  "_internal/lolhex/data/bundled/bands/top/heroes.json",
   "_internal/lolhex/data/bundled/core_builds.json",
   "_internal/lolhex/data/bundled/equipment_heroes.json",
   "_internal/lolhex/data/bundled/equipment_recommendation_heroes.json",
@@ -900,14 +1078,12 @@
   "_internal/lolhex/data/bundled/meta.json",
   "_internal/lolhex/data/cacert.pem",
   "_internal/lolhex/data/client_icons.json",
-  "_internal/lolhex/data/hero_aliases.json",
   "_internal/lolhex/data/hero_bundled.json",
   "_internal/lolhex/data/hero_icons.json",
   "_internal/lolhex/data/hero_nicknames.json",
   "_internal/lolhex/data/i18n.json",
   "_internal/lolhex/data/item_icons.json",
   "_internal/lolhex/data/static_bundled.json",
-  "_internal/lolhex/tls-licenses.txt",
   "_internal/lolhex/ui/check.png",
   "_internal/lolhex/ui/check@2x.png",
   "_internal/lolhex/ui/check@3x.png",
@@ -940,12 +1116,19 @@
   "_internal/numpy-2.5.3.dist-info/RECORD",
   "_internal/numpy-2.5.3.dist-info/REQUESTED",
   "_internal/numpy-2.5.3.dist-info/WHEEL",
+  "_internal/rapidfuzz-3.14.6.dist-info/DELVEWHEEL",
+  "_internal/rapidfuzz-3.14.6.dist-info/entry_points.txt",
+  "_internal/rapidfuzz-3.14.6.dist-info/INSTALLER",
+  "_internal/rapidfuzz-3.14.6.dist-info/licenses/LICENSE",
+  "_internal/rapidfuzz-3.14.6.dist-info/METADATA",
+  "_internal/rapidfuzz-3.14.6.dist-info/RECORD",
+  "_internal/rapidfuzz-3.14.6.dist-info/REQUESTED",
+  "_internal/rapidfuzz-3.14.6.dist-info/WHEEL",
   "_internal/tqdm-4.70.1.dist-info/entry_points.txt",
   "_internal/tqdm-4.70.1.dist-info/INSTALLER",
   "_internal/tqdm-4.70.1.dist-info/licenses/LICENCE",
   "_internal/tqdm-4.70.1.dist-info/METADATA",
   "_internal/tqdm-4.70.1.dist-info/RECORD",
-  "_internal/tqdm-4.70.1.dist-info/REQUESTED",
   "_internal/tqdm-4.70.1.dist-info/top_level.txt",
   "_internal/tqdm-4.70.1.dist-info/WHEEL",
   "_internal/vcruntime140.dll",
@@ -953,5 +1136,5 @@
   "AramHex.exe"
  ],
  "schema_version": 1,
- "version": "1.3.0"
+ "version": "1.3.3"
 }
