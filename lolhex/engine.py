@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, contextmanager
 import logging
 import random
@@ -20,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cloud, i18n, recommend
+from . import cloud, i18n, lcu, recommend
 from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
@@ -185,6 +186,8 @@ class Engine:
         self._lcu = None
         self._lcu_session = ""
         self._poll_revision = 0
+        self._item_set_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="商店配装")
+        self._item_set_pending = None
         self.state: dict = {
             "match": self._match.snapshot, "shop_open": False,
             "selected_style": None, "manual_lock": False,
@@ -195,6 +198,7 @@ class Engine:
             "offer": None, "evaluation": None,
             "champ_select": None,  # {"bench": [...], "team": [...]}，每项带胜率和排名
         }
+        self._reset_item_sets()
 
     # ---------- 生命周期 ----------
 
@@ -218,6 +222,7 @@ class Engine:
         self._running = False
         self._stop.set()
         self._data_wake.set()
+        self._item_set_pool.shutdown(wait=False, cancel_futures=True)
         if getattr(self.store, "playstyles", None):
             self.store.playstyles.close()
         if getattr(self, "icons", None):
@@ -291,6 +296,8 @@ class Engine:
                 self._lcu = None
                 self.state["match"] = self._match.set_lcu(selection is False)
                 if selection is False:
+                    if self.state.get("champ_select"):
+                        self._reset_item_sets()
                     self._apply_champ_select(False)
                 return
             if self._lcu_session and selection.session_id and self._lcu_session != selection.session_id:
@@ -361,6 +368,7 @@ class Engine:
                 self._reset_match()
                 if "phase" in kw and self.state["phase"] != kw["phase"]:
                     self._lcu_session = ""
+                    self._reset_item_sets()
             self.state.update(kw)
 
     def _current_playstyles(self):
@@ -398,6 +406,95 @@ class Engine:
                 return False
             self.state.update(selected_style=style_key or None, manual_lock=bool(style_key))
         return True
+
+    # ---------- 商店配装 ----------
+
+    def _reset_item_sets(self):
+        self._item_set_round = object()
+        self._item_set_suppressed = False
+        self._item_set_last = None
+        self._item_set_candidate = None
+        self.state["item_set_status"] = None
+
+    def _auto_item_set_hero(self):
+        """持锁核对选人身份，普通大厅、手选其他英雄或本人英雄未定时不写入。"""
+        cs = self.state.get("champ_select")
+        hid = self.state.get("hero_id")
+        if (not self._stop.is_set() and self.settings.client_data_enabled and self.settings.item_set_auto_import
+                and not self._item_set_suppressed and self.state["phase"] == "client"
+                and cs and hid and cs.get("mine") == hid and hid in self.store.heroes):
+            return hid
+        return None
+
+    def _item_set_tick(self):
+        """复用观察线程的节拍，等待真实流派，离线时约一秒后允许使用本地统计。"""
+        with self._lock:
+            hid = self._auto_item_set_hero()
+            if not hid or (self._item_set_pending and not self._item_set_pending.done()):
+                return
+            now = time.monotonic()
+            if not self._item_set_candidate or self._item_set_candidate[0] != hid:
+                self._item_set_candidate = (hid, now)
+            styles = self._current_playstyles()
+            if (not styles or styles.source == "fallback") and now - self._item_set_candidate[1] < .8:
+                return
+            # 流派是不可变数据类，直接按内容比较，后台换成真实数据时会再同步一次。
+            if self._item_set_last == (hid, styles):
+                return
+            self._item_set_pending = self._item_set_pool.submit(self._import_item_sets, hid, self._item_set_round)
+            return self._item_set_pending
+
+    def _import_item_sets(self, hid, auto_round=None):
+        def can_write():
+            with self._lock:
+                if self._stop.is_set() or not self.settings.client_data_enabled:
+                    return False
+                return auto_round is None or (auto_round is self._item_set_round and self._auto_item_set_hero() == hid)
+
+        if not can_write():
+            return False, "选人读取已关闭或当前选人已变化"
+        hero = self.store.heroes.get(hid)
+        if not hero:
+            return False, "请先选择英雄"
+        with self._lock:
+            styles = self._current_playstyles() if self.state["hero_id"] == hid else None
+        if not styles:
+            styles = (self.hero_panel(hid) or {}).get("playstyles")
+        if not styles or styles.hero_id != hid:
+            return False, "暂时没有该英雄的流派配装"
+        with self._lock:
+            if not can_write() or (auto_round is not None and self._item_set_last == (hid, styles)):
+                return False, "已跳过重复或过期的配装"
+            # 读取期间可能关掉开关或切换英雄，被撤销的任务不能占用去重记录。
+            self._item_set_last = None
+        ok, message = lcu.sync_item_sets(hid, hero["name"], styles, can_write=can_write)
+        with self._lock:
+            if can_write() and self.state["hero_id"] == hid:
+                self._item_set_last = (hid, styles)
+                self.state["item_set_status"] = (hid, message)
+        return ok, message
+
+    def _submit_item_set_action(self, action, on_done):
+        def run():
+            try:
+                result = action()
+            except Exception:
+                result = False, "商店配装操作失败，请稍后重试"
+            if on_done:
+                on_done(*result)
+            return result
+        return self._item_set_pool.submit(run)
+
+    def import_item_sets_async(self, hero_id, on_done=None):
+        return self._submit_item_set_action(lambda: self._import_item_sets(str(hero_id)), on_done)
+
+    def clear_item_sets_async(self, on_done=None):
+        # 清除是用户显式操作，不受读取开关限制。先撤销当前轮次的后台写入资格。
+        with self._lock:
+            self._item_set_suppressed = bool(self.state.get("champ_select") or self._lcu_session)
+            self._item_set_last = None
+            self.state["item_set_status"] = None
+        return self._submit_item_set_action(lcu.remove_item_sets, on_done)
 
     # ---------- 玩家操作 ----------
 
@@ -614,6 +711,7 @@ class Engine:
             interval = 3.0
             try:
                 interval = self._observe_once()
+                self._item_set_tick()
             except Exception:
                 log.exception("状态读取异常")
             self._stop.wait(interval)
@@ -802,6 +900,7 @@ class Engine:
 
     def _clear_selection(self) -> None:
         with self._lock:
+            self._reset_item_sets()
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
             self._manual_hero = False
             self._lcu_session = ""

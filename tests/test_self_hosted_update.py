@@ -10,7 +10,7 @@ import requests
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from lolhex import DATA_REPO, GITHUB_REPO, cloud, official, patch, update
-from lolhex.config import Settings, normalize_update_mirror
+from lolhex.config import DEFAULT_UPDATE_MIRRORS, Settings, normalize_update_mirror, resolve_update_mirrors
 from lolhex.engine import Engine
 from lolhex.ui import mainwindow
 
@@ -20,6 +20,7 @@ VERSION = "9.9.9"
 BODY = b"AramHex"
 SHA = hashlib.sha256(BODY).hexdigest()
 INFO = {"version": VERSION, "url": "https://github.com/setup", "file": "AramHex-Setup-9.9.9.exe", "sha256": SHA}
+RELEASE = f"https://github.com/{GITHUB_REPO}/releases/download/v{VERSION}"
 
 
 def response(content):
@@ -39,14 +40,29 @@ def test_only_frozen_build_opens_update_gate(monkeypatch):
     assert not (official.available() or official.expected() or official.broken())
 
 
+def test_default_mirrors_and_existing_config(tmp_path):
+    assert Settings().auto_update and Settings().update_mirror == "auto"
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    assert Settings.load(path).update_mirror == "auto"
+    assert resolve_update_mirrors(" AuTo ") == list(DEFAULT_UPDATE_MIRRORS) == [
+        "https://gh-proxy.org/", "https://hk.gh-proxy.com/", "https://ghproxy.net/"]
+    assert resolve_update_mirrors(MIRROR.rstrip("/")) == [MIRROR]
+    for empty in (None, "", "http://unsafe.example"):
+        assert resolve_update_mirrors(empty) == []
+    for sequence in (tuple, list):
+        choices = sequence([MIRROR, "auto", "bad", MIRROR.rstrip("/"), "", "https://other.example"])
+        assert resolve_update_mirrors(choices) == [MIRROR, "https://other.example/"]
+
+
 @pytest.mark.parametrize("value, expected", [
+    ("auto", "auto"), (" AUTO ", "auto"),
     ("", ""), ("  https://proxy.example  ", MIRROR), (MIRROR + "gh///", MIRROR + "gh/"),
     ("https://proxy.example:8443", "https://proxy.example:8443/"), ("http://proxy.example", ""),
     ("https://", ""), ("https://a:b@host", ""), ("https://host:65536", ""), ("https://a b", ""),
     ("https://host?url=", ""), ("https://host/#", ""), ("https://[", ""), ("https://a\\b", ""), (None, ""),
 ])
 def test_update_settings(tmp_path, value, expected):
-    assert Settings().auto_update and Settings().update_mirror == ""
     assert normalize_update_mirror(value) == expected
     path = tmp_path / "config.json"
     path.write_text(json.dumps(dict(auto_update=False, update_mirror=value)), encoding="utf-8")
@@ -78,17 +94,110 @@ def test_digest_preferred_and_sums_fallback(monkeypatch, direct_ok):
     assert calls[1:] == [update.API, url] + ([] if direct_ok else [MIRROR + url])
 
 
-def test_api_unreachable_only_offers_patch(monkeypatch):
+def test_api_unreachable_only_offers_patch_without_sha(monkeypatch, tmp_path):
     def get(url, **kwargs):
-        if url == update.API:
-            raise requests.ConnectionError("接口离线")
-        assert url == MIRROR + RAW + "/manifest.json"
-        return response({"version": VERSION})
+        if url == MIRROR + RAW + "/manifest.json":
+            return response({"version": VERSION})
+        if url.endswith(update.SUMS):
+            return response(b"invalid")
+        raise requests.ConnectionError("直连失败")
 
     monkeypatch.setattr(requests, "get", get)
     info = update.check("1.0.0", strict=True, mirror=MIRROR)
     assert info["version"] == VERSION and not info["url"] and not info["sha256"]
+    with pytest.raises(ValueError, match="SHA-256"):
+        update.download(info, folder=tmp_path, mirror=MIRROR)
     assert not update.VERSION_MIRRORS
+
+
+def test_api_unreachable_auto_finds_full_installer(monkeypatch):
+    calls = []
+    first, second, _ = DEFAULT_UPDATE_MIRRORS
+    manifest = RAW + "/manifest.json"
+    sums = RELEASE + "/" + update.SUMS
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url == second + manifest:
+            return response({"version": VERSION, "url": "https://untrusted.example/setup.exe"})
+        if url == second + sums:
+            return response(f"{SHA}  {INFO['file']}".encode())
+        raise requests.ConnectionError("线路不通")
+
+    monkeypatch.setattr(requests, "get", get)
+    info = update.check("1.0.0", strict=True, mirror="auto")
+    assert calls == [update.API, manifest, first + manifest, second + manifest, sums, first + sums, second + sums]
+    assert info["version"] == VERSION and info["file"] == INFO["file"]
+    assert info["url"] == RELEASE + "/" + INFO["file"] and info["sha256"] == SHA
+
+
+def test_direct_manifest_and_sums_avoid_accelerators(monkeypatch):
+    def get(url, **kwargs):
+        if url == update.API:
+            raise requests.ConnectionError("接口离线")
+        if url == RAW + "/manifest.json":
+            return response({"version": VERSION})
+        assert url == RELEASE + "/" + update.SUMS
+        return response(f"{SHA} *{INFO['file']}".encode())
+
+    monkeypatch.setattr(requests, "get", get)
+    assert update.check("1.0.0", mirror="auto")["sha256"] == SHA
+
+
+@pytest.mark.parametrize("success", [1, 2, 3])
+def test_auto_download_switches_and_verifies(monkeypatch, tmp_path, success):
+    calls = []
+    urls = [p + INFO["url"] for p in (*DEFAULT_UPDATE_MIRRORS, "")]
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url == urls[0]:
+            raise requests.ConnectionError("首条线路离线")
+        if url == urls[success]:
+            return response(BODY)
+        if url == urls[2]:
+            raise update.SlowDownload()
+        return response(b"bad")
+
+    monkeypatch.setattr(cloud, "get_update", get)
+    path = update.download(INFO, folder=tmp_path, mirror="auto")
+    assert calls == urls[:success + 1] and path.read_bytes() == BODY
+    calls.clear()
+    with pytest.raises(ValueError, match="校验失败"):
+        update.download(dict(INFO, sha256="0" * 64), folder=tmp_path, mirror="auto")
+    assert calls == urls and list(tmp_path.iterdir()) == [path] and path.read_bytes() == BODY
+
+
+@pytest.mark.source
+def test_auto_patch_sources_and_manifest_order():
+    direct = [RAW + "-v" + VERSION, RAW]
+    proxies = [prefix + url for prefix in DEFAULT_UPDATE_MIRRORS for url in direct]
+    assert patch.sources_for(VERSION, "auto") == proxies + direct
+    assert patch.manifest_sources(VERSION, "auto") == direct + proxies
+    assert patch.sources_for(VERSION, "") == patch.manifest_sources(VERSION, "") == direct
+
+
+def test_auto_patch_recovers_at_second_node(tmp_path, monkeypatch):
+    calls = []
+    second = DEFAULT_UPDATE_MIRRORS[1] + RAW + "-v" + VERSION
+    manifest = dict(schema_version=1, version=VERSION, files={patch.EXE: dict(size=len(BODY), sha256=SHA)},
+                    patchable=[patch.EXE])
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url == second + "/manifest.json":
+            return response(manifest)
+        if url == second + "/files/" + patch.EXE:
+            return response(BODY)
+        raise requests.ConnectionError("线路不通")
+
+    monkeypatch.setattr(cloud, "get_update", get)
+    (tmp_path / patch.EXE).write_bytes(b"old")
+    prepared = patch.prepare(VERSION, root=tmp_path, mirror="auto")
+    assert calls[:-1] == [base + "/manifest.json" for base in patch.manifest_sources(VERSION, "auto")[:5]]
+    assert calls[-1] == second + "/files/" + patch.EXE
+    assert (prepared.staging / patch.EXE).read_bytes() == BODY
+    patch.discard_prepared(prepared)
 
 
 @pytest.mark.parametrize("failure", ["断线", "过慢", "校验失败"])
@@ -148,7 +257,7 @@ def test_patch_manifest_direct_files_accelerated(tmp_path, monkeypatch, direct_m
 @pytest.fixture
 def window(store, tmp_path, monkeypatch, registry):
     app = QApplication.instance() or QApplication([])
-    engine = Engine(Settings(seen_welcome=True, update_mirror=MIRROR), home=tmp_path, store=store)
+    engine = Engine(Settings(seen_welcome=True), home=tmp_path, store=store)
     win = mainwindow.MainWindow(engine, SimpleNamespace(set_visible=lambda *_: None))
     win.timer.stop()
     win._notify_timer.stop()
@@ -197,7 +306,7 @@ def test_silent_lifecycle(window, monkeypatch, tmp_path, kind):
     win._update_found(INFO)
     assert win._worker.silent
     finish_download(win)
-    assert calls == ([MIRROR] if kind == "patch" else [MIRROR, (MIRROR, 0)])
+    assert calls == (["auto"] if kind == "patch" else ["auto", ("auto", 0)])
     assert win._staged_update == dict(kind=kind, version=VERSION, payload=payload, prompted=False)
     win._notify_tick()
     win.engine._set(phase="client", champ_select={"bench": []})
@@ -248,14 +357,25 @@ def test_replace_and_quit_cleanup(window, tmp_path):
 
 
 def test_settings_controls(window):
+    combo, editor = window.set_update_mirror, window.set_update_mirror_custom
+    assert combo.currentData() == "auto" and editor.isHidden()
+    assert [combo.itemData(i) for i in range(combo.count())] == ["auto", *DEFAULT_UPDATE_MIRRORS, "", "custom"]
+    assert "第三方" in combo.toolTip() and "仅填写可信 HTTPS 加速前缀" in editor.toolTip()
     window.set_auto_update.click()
-    window.set_update_mirror.setText("https://another.example")
-    window.set_update_mirror.editingFinished.emit()
+    for value in (*DEFAULT_UPDATE_MIRRORS, ""):
+        combo.setCurrentIndex(combo.findData(value))
+        assert editor.isHidden() and Settings.load().update_mirror == value
+    combo.setCurrentIndex(combo.findData("custom"))
+    assert not editor.isHidden()
+    editor.setText("http://invalid.example")
+    editor.editingFinished.emit()
+    assert editor.text() == Settings.load().update_mirror == ""
+    editor.setText("https://another.example")
+    editor.editingFinished.emit()
     saved = Settings.load()
-    assert not saved.auto_update and saved.update_mirror == "https://another.example/"
-    window.set_update_mirror.setText("http://invalid.example")
-    window.set_update_mirror.editingFinished.emit()
-    assert window.set_update_mirror.text() == Settings.load().update_mirror == ""
+    assert not saved.auto_update and saved.update_mirror == editor.text() == "https://another.example/"
+    combo.setCurrentIndex(0)
+    assert editor.isHidden() and Settings.load().update_mirror == "auto"
 
 
 def test_check_to_download_then_confirm_in_lobby(window, tmp_path, monkeypatch):
@@ -278,7 +398,7 @@ def test_check_to_download_then_confirm_in_lobby(window, tmp_path, monkeypatch):
     QApplication.processEvents()
     if window._worker:
         finish_download(window)
-    assert calls[0] == (False, MIRROR) and VERSION in calls[1] and calls[2] == prepared
+    assert calls[0] == (False, "auto") and VERSION in calls[1] and calls[2] == prepared
     assert window._staged_update is None
 
 

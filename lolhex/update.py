@@ -26,7 +26,7 @@ from pathlib import Path
 import requests
 
 from . import GITHUB_REPO, RELEASES_PAGE, cloud, official
-from .config import normalize_update_mirror
+from .config import UpdateMirror, resolve_update_mirrors
 
 log = logging.getLogger(__name__)
 API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -190,13 +190,12 @@ def is_newer(latest: str, current: str) -> bool:
     return bool(version_key(latest)) and version_key(latest) > version_key(current)
 
 
-def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: str = "") -> str | None:
+def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: UpdateMirror = "") -> str | None:
     sums = next((a for a in assets if a.get("name") == SUMS), None)
     if not sums:
         return None
-    mirror = normalize_update_mirror(mirror)
     # 和增量清单一样，校验值优先从 GitHub 直连获取。
-    for prefix in (["", mirror] if mirror else [""]):
+    for prefix in ["", *resolve_update_mirrors(mirror)]:
         try:
             r = requests.get(prefix + sums["browser_download_url"], headers=cloud.headers(), timeout=timeout)
             r.raise_for_status()
@@ -204,16 +203,41 @@ def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: str = 
                 parts = line.strip().split()
                 if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
                     return parts[0].lower()
-        except requests.RequestException:
-            if prefix or not mirror:
-                raise
+        except requests.RequestException as exc:
+            log.info("获取安装包校验和失败：%s", exc)
     return None
+
+
+def _manifest_release(current: str, timeout: float, prefixes: list[str]) -> dict | None:
+    """接口不可用时按清单版本定位发布文件，下载地址只从自有仓库和版本号生成。"""
+    raw = f"https://raw.githubusercontent.com/{GITHUB_REPO}/updates/manifest.json"
+    for prefix in ["", *prefixes]:
+        try:
+            r = requests.get(prefix + raw, headers=cloud.headers(), timeout=timeout)
+            r.raise_for_status()
+            manifest = r.json()
+            version = manifest.get("version") if isinstance(manifest, dict) else None
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                raise ValueError("更新清单版本号无效")
+            if not is_newer(version, current):
+                return None
+        except (requests.RequestException, ValueError) as exc:
+            log.info("通过清单查询版本失败：%s", exc)
+            continue
+        base = f"{RELEASES_PAGE}/download/v{version}"
+        name = f"AramHex-Setup-{version}.exe"
+        assets = [{"name": SUMS, "browser_download_url": f"{base}/{SUMS}"}]
+        sha = _sha_from_sums(assets, name, timeout, prefixes)
+        # 无法确认安装包的校验值时，仍可按增量清单更新或打开发布页。
+        return {"version": version, "file": name if sha else None, "sha256": sha, "size": None,
+                "url": f"{base}/{name}" if sha else None, "notes": "", "page": RELEASES_PAGE, "mirror": True}
+    raise requests.ConnectionError("所有线路都无法获取更新清单")
 
 
 def check(current: str, timeout: float = 8, strict: bool = False, api: str = API,
           mirrors=VERSION_MIRRORS, probe_hosts=PROBE_HOSTS, site: str | None = SITE_LATEST,
-          mirror: str = "") -> dict | None:
-    """有新版本返回它的信息，没有或查不到返回 None。先问官网，不通再问 GitHub（传入镜像时最后问镜像）。
+          mirror: UpdateMirror = "") -> dict | None:
+    """有新版本返回它的信息，没有或查不到返回 None。启用加速时先查 GitHub，失败后再通过清单检测。
     strict=True（用户手动点"检查更新"）时查不到就抛异常，好告诉用户是没新版本还是没连上。
     site 用默认值时按云控的官网地址顺序问（换了新官网先问新的，内置的最后）。
     公开源码运行时跳过，打包版无需官方模块也能查 GitHub。"""
@@ -221,8 +245,12 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         if strict:
             raise NotOfficial("源码运行时不会自动更新")
         return None
-    mirror = normalize_update_mirror(mirror)
-    for url in (official.urls("latest", cloud.sites()) if site == SITE_LATEST else [site] if site else []):
+    prefixes = resolve_update_mirrors(mirror)
+    if site == SITE_LATEST:
+        sites = [] if prefixes else official.urls("latest", cloud.sites())
+    else:
+        sites = [site] if site else []
+    for url in sites:
         try:
             return check_site(current, min(timeout, 6), url)
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:
@@ -242,26 +270,19 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
             raise ValueError("这个版本没有安装包")
         digest = str(setup.get("digest") or "")
         sha = (digest[7:].lower() if digest.startswith("sha256:")
-               else _sha_from_sums(assets, setup["name"], timeout, mirror))
+               else _sha_from_sums(assets, setup["name"], timeout, prefixes))
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            if prefixes:
+                return {"version": version, "file": None, "sha256": None, "size": None, "url": None,
+                        "notes": (rel.get("body") or "").strip()[:600], "page": RELEASES_PAGE, "mirror": True}
             raise ValueError("这个版本的安装包没有 SHA-256，不能安全下载")
     except requests.RequestException as e:  # 连不上 GitHub（或被限流）：换镜像查版本号
         log.info("GitHub 查更新失败，改查镜像：%s", e)
-        if mirror:
+        if prefixes:
             try:
-                url = f"{mirror}https://raw.githubusercontent.com/{GITHUB_REPO}/updates/manifest.json"
-                r = requests.get(url, headers=cloud.headers(), timeout=timeout)
-                r.raise_for_status()
-                manifest = r.json()
-                version = manifest.get("version") if isinstance(manifest, dict) else None
-                if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-                    raise ValueError("镜像清单版本号无效")
-                if not is_newer(version, current):
-                    return None
-                return {"version": version, "file": None, "sha256": None, "size": None, "url": None,
-                        "notes": "", "page": RELEASES_PAGE, "mirror": True}
-            except (requests.RequestException, ValueError) as err:
-                log.info("加速站查不到版本：%s", err)
+                return _manifest_release(current, timeout, prefixes)
+            except requests.RequestException as err:
+                log.info("通过更新清单查不到版本：%s", err)
         try:
             return check_mirror(current, timeout, mirrors, probe_hosts)
         except (requests.RequestException, ValueError) as e2:
@@ -280,15 +301,16 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
 
 
 def download(info: dict, progress=None, folder: Path | None = None, slow_bps: float = SLOW_BPS,
-             slow_after_s: float = SLOW_AFTER_S, mirror: str = "") -> Path:
+             slow_after_s: float = SLOW_AFTER_S, mirror: UpdateMirror = "") -> Path:
     """下载安装包，核对 SHA-256 后再替换目标文件。progress(已下载字节, 总字节)。
     下了 slow_after_s 秒平均速度还低于 slow_bps 就停下，抛 SlowDownload（国内连 GitHub 常见）。"""
-    mirror = normalize_update_mirror(mirror)
-    if mirror:
+    if not re.fullmatch(r"[0-9a-f]{64}", info.get("sha256") or ""):
+        raise ValueError("缺少有效的安装包 SHA-256，不能安全下载")
+    for prefix in resolve_update_mirrors(mirror):
         try:
-            return _download_once(info, mirror + info["url"], progress, folder, slow_bps, slow_after_s)
+            return _download_once(info, prefix + info["url"], progress, folder, slow_bps, slow_after_s)
         except (requests.RequestException, SlowDownload, ValueError) as exc:
-            log.info("加速站下载安装包失败，改为直连：%s", exc)
+            log.info("加速站下载安装包失败，切换下一条线路：%s", exc)
     return _download_once(info, info["url"], progress, folder, slow_bps, slow_after_s)
 
 

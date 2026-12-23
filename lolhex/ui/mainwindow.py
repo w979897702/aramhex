@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
                                QPushButton, QSizePolicy, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import DATA_HOMEPAGE, HOMEPAGE, __version__, cloud, cloudsettings, i18n, logupload, official, patch, recommend, update
-from ..config import is_portable, normalize_update_mirror
+from ..config import UPDATE_MIRROR_AUTO, UPDATE_MIRROR_PRESETS, is_portable, normalize_update_mirror
 from ..vision import window as win
 from ..data.public import BANDS
 from . import autostart, theme
@@ -229,6 +229,8 @@ def about_html() -> str:
 
 
 class MainWindow(QMainWindow):
+    item_sets_done = Signal(str, bool, str)
+
     def __init__(self, engine, overlay):
         super().__init__()
         self.engine = engine
@@ -354,6 +356,20 @@ class MainWindow(QMainWindow):
         w1 = _page()
         l1 = QVBoxLayout(w1)
         l1.setContentsMargins(14, 12, 14, 12)
+        self._item_sets_busy = False
+        self._item_sets_seen = None
+        self.item_sets_done.connect(self._item_sets_finished)
+        self.btn_import_item_sets = QPushButton("导入商店配装")
+        self.btn_import_item_sets.setEnabled(False)
+        self.btn_import_item_sets.setToolTip("导入当前英雄的全部流派和特殊玩法，最多 6 套。仅替换助手配装。")
+        self.btn_import_item_sets.clicked.connect(self._import_item_sets)
+        self.item_set_status = theme.mark(QLabel(), muted=True)
+        self.item_set_status.setWordWrap(True)
+        self.item_set_status.setTextFormat(Qt.PlainText)
+        item_row = QHBoxLayout()
+        item_row.addWidget(self.btn_import_item_sets)
+        item_row.addWidget(self.item_set_status, 1)
+        l1.addLayout(item_row)
         self.build_widget = BuildWidget(engine)
         l1.addWidget(self.build_widget)
         l1.addWidget(self.tab_hero)
@@ -536,29 +552,61 @@ class MainWindow(QMainWindow):
         g.addWidget(self.badge_preview, 6, 2, 4, 1, Qt.AlignTop | Qt.AlignRight)
 
         self.local_options = {}
-        for index, (key, title) in enumerate((
+        for key, title in (
                 ("match_data_enabled", "读取局内装备、金币和阵亡状态（本机 2999）"),
                 ("client_data_enabled", "读取选人英雄和备选池（本机 LCU）"),
-                ("shop_auto_show", "打开商店时展开出装（截图识别）"),
-                ("death_auto_show", "阵亡时展开出装（需开启局内读取）")), start=10):
+                ("item_set_auto_import", "选人时自动导入商店配装（分流派）"),
+                ("shop_auto_show", "打开商店时展开出装"),
+                ("death_auto_show", "阵亡时展开出装（需开启局内读取）")):
             option = QCheckBox(title)
             option.setChecked(getattr(s, key))
             option.toggled.connect(lambda value, field=key: self._set_local_option(field, value))
-            g.addWidget(option, index, 1, 1, 2)
             self.local_options[key] = option
+        g.addWidget(self.local_options["match_data_enabled"], 10, 1, 1, 2)
+        g.addWidget(self.local_options["client_data_enabled"], 11, 1, 1, 2)
+        self.local_options["item_set_auto_import"].setEnabled(s.client_data_enabled)
+        self.btn_clear_item_sets = QPushButton("清除助手配装")
+        self.btn_clear_item_sets.setToolTip("只清除 AramHex 配装，本轮选人不再自动导入。关闭读取后仍可手动清除。")
+        self.btn_clear_item_sets.clicked.connect(self._clear_item_sets)
+        imports = QHBoxLayout()
+        imports.addWidget(self.local_options["item_set_auto_import"], 1)
+        imports.addWidget(self.btn_clear_item_sets)
+        g.addLayout(imports, 12, 1, 1, 2)
+        self.local_options["shop_auto_show"].setToolTip("通过截图识别商店是否打开。")
         self.local_options["death_auto_show"].setEnabled(s.match_data_enabled)
+        expand = QHBoxLayout()
+        expand.addWidget(self.local_options["shop_auto_show"])
+        expand.addWidget(self.local_options["death_auto_show"])
+        expand.addStretch()
+        g.addLayout(expand, 13, 1, 1, 2)
 
         self.set_auto_update = QCheckBox("后台自动下载新版本（回大厅提示重启）")
         self.set_auto_update.setChecked(s.auto_update)
         self.set_auto_update.toggled.connect(self._update_settings_edited)
         g.addWidget(self.set_auto_update, 14, 1, 1, 2)
-        self.set_update_mirror = QLineEdit(s.update_mirror)
-        self.set_update_mirror.setPlaceholderText("可选，如 https://gh-proxy.com/")
-        self.set_update_mirror.setToolTip("仅填写可信 HTTPS 加速前缀。留空或地址无效时直连 GitHub。\n"
-                                          "直连失败时可能从加速站读取增量清单和校验值。")
-        self.set_update_mirror.editingFinished.connect(self._update_settings_edited)
+        self.set_update_mirror = QComboBox()
+        self.set_update_mirror.addItem("自动（国内加速，推荐）", UPDATE_MIRROR_AUTO)
+        for number, (host, url) in enumerate(UPDATE_MIRROR_PRESETS, 1):
+            self.set_update_mirror.addItem(f"线路 {number}（{host}）", url)
+        self.set_update_mirror.addItem("直连 GitHub（海外/代理）", "")
+        self.set_update_mirror.addItem("自定义加速地址…", "custom")
+        self.set_update_mirror.setToolTip("自动模式使用第三方加速线路，下载失败后直连 GitHub。\n"
+                                          "清单和校验值优先直连，直连失败时会信任第三方提供的内容。\n"
+                                          "如不信任这些线路，请选择直连 GitHub。")
+        selected = self.set_update_mirror.findData(s.update_mirror)
+        custom = selected < 0
+        self.set_update_mirror.setCurrentIndex(self.set_update_mirror.findData("custom") if custom else selected)
+        self.set_update_mirror_custom = QLineEdit(s.update_mirror if custom else "")
+        self.set_update_mirror_custom.setPlaceholderText("https://example.com/")
+        self.set_update_mirror_custom.setToolTip("仅填写可信 HTTPS 加速前缀。留空或地址无效时直连 GitHub。")
+        self.set_update_mirror_custom.setVisible(custom)
+        self.set_update_mirror.currentIndexChanged.connect(self._update_settings_edited)
+        self.set_update_mirror_custom.editingFinished.connect(self._update_settings_edited)
+        mirror_row = QHBoxLayout()
+        mirror_row.addWidget(self.set_update_mirror)
+        mirror_row.addWidget(self.set_update_mirror_custom, 1)
         g.addWidget(label("更新加速"), 15, 0)
-        g.addWidget(self.set_update_mirror, 15, 1, 1, 2)
+        g.addLayout(mirror_row, 15, 1, 1, 2)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
@@ -790,8 +838,51 @@ class MainWindow(QMainWindow):
         settings = self.engine.settings
         settings.set_by_user(key, value)
         self.local_options["death_auto_show"].setEnabled(settings.match_data_enabled)
+        self.local_options["item_set_auto_import"].setEnabled(settings.client_data_enabled)
         self.engine.local_settings_changed()
+        self._refresh_item_sets(self.engine.snapshot())
         self._write_settings()
+
+    def _refresh_item_sets(self, snap):
+        hid = snap.get("hero_id")
+        enabled = self.engine.settings.client_data_enabled
+        self.btn_import_item_sets.setEnabled(bool(hid and enabled and not self._item_sets_busy))
+        self.btn_clear_item_sets.setEnabled(not self._item_sets_busy)
+        status = snap.get("item_set_status")
+        key = (hid, enabled, status)
+        if key != self._item_sets_seen and not self._item_sets_busy:
+            self._item_sets_seen = key
+            text = "请先开启选人读取" if not enabled else "请先选择英雄"
+            if enabled and hid:
+                text = status[1] if status and status[0] == hid else "选人阶段导入，本局生效"
+            self.item_set_status.setText(text)
+
+    def _import_item_sets(self):
+        snap = self.engine.snapshot()
+        hid = snap.get("hero_id")
+        if hid and self.engine.settings.client_data_enabled and not self._item_sets_busy:
+            self._item_sets_busy = True
+            self._refresh_item_sets(snap)
+            self.item_set_status.setText("正在导入商店配装…")
+            self.engine.import_item_sets_async(hid, on_done=lambda ok, msg: self.item_sets_done.emit(hid, ok, msg))
+
+    def _clear_item_sets(self):
+        if not self._item_sets_busy:
+            self._item_sets_busy = True
+            self._refresh_item_sets(self.engine.snapshot())
+            self.engine.clear_item_sets_async(on_done=lambda ok, msg: self.item_sets_done.emit("", ok, msg))
+
+    def _item_sets_finished(self, hid, ok, message):
+        self._item_sets_busy = False
+        snap = self.engine.snapshot()
+        self._item_sets_seen = None
+        self._refresh_item_sets(snap)
+        if not hid:
+            self.save_hint.setText("清除完成" if ok else "清除失败")
+            self.save_hint.setToolTip(message)
+            self._saved_timer.start(4000)
+        elif snap.get("hero_id") == hid:
+            self.item_set_status.setText(message)
 
     def _reset_position(self):
         self.engine.settings.set_by_user("overlay_position", [])
@@ -924,8 +1015,15 @@ class MainWindow(QMainWindow):
     def _update_settings_edited(self):
         s = self.engine.settings
         s.auto_update = self.set_auto_update.isChecked()
-        s.update_mirror = normalize_update_mirror(self.set_update_mirror.text())
-        self.set_update_mirror.setText(s.update_mirror)
+        value = self.set_update_mirror.currentData()
+        custom = value == "custom"
+        self.set_update_mirror_custom.setVisible(custom)
+        if custom:
+            value = normalize_update_mirror(self.set_update_mirror_custom.text())
+            if value == UPDATE_MIRROR_AUTO:
+                value = ""  # 自定义框只接受 HTTPS 地址
+            self.set_update_mirror_custom.setText(value)
+        s.update_mirror = value
         self._write_settings()
 
     def _settings_edited(self, *_):
@@ -983,6 +1081,7 @@ class MainWindow(QMainWindow):
         hint = getattr(self, "save_hint", None)
         if hint is None:
             return
+        hint.setToolTip("")
         hint.setText(SAVED_TEXT)
         self._saved_timer.start(2000)
 
@@ -1318,6 +1417,7 @@ class MainWindow(QMainWindow):
             self.data_progress.hide()
 
         h, hid = snap.get("hero"), snap.get("hero_id")
+        self._refresh_item_sets(snap)
         show_win = snap.get("settings", {}).get("show_winrate", True)
         d = self.engine.hero_panel(hid) if hid else None
         if h:

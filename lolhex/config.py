@@ -21,10 +21,21 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from urllib.parse import urlsplit
 
+UPDATE_MIRROR_AUTO = "auto"
+UPDATE_MIRROR_PRESETS = (
+    ("gh-proxy.org", "https://gh-proxy.org/"),
+    ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+)
+DEFAULT_UPDATE_MIRRORS = tuple(url for _, url in UPDATE_MIRROR_PRESETS)
+UpdateMirror = str | tuple[str, ...] | list[str] | None
 
-def normalize_update_mirror(value: str) -> str:
-    """仅接受可直接拼接 GitHub 地址的 HTTPS 前缀，非法输入改为直连。"""
+
+def normalize_update_mirror(value: str | None) -> str:
+    """接受自动模式或可直接拼接 GitHub 地址的 HTTPS 前缀，非法输入改为直连。"""
     value = value.strip() if isinstance(value, str) else ""
+    if value.lower() == UPDATE_MIRROR_AUTO:
+        return UPDATE_MIRROR_AUTO
     if not value or re.search(r'[\s\x00-\x1f\x7f\\?#]', value):
         return ""
     try:
@@ -39,6 +50,17 @@ def normalize_update_mirror(value: str) -> str:
     except ValueError:
         return ""
     return value.rstrip("/") + "/"
+
+
+def resolve_update_mirrors(value: UpdateMirror) -> list[str]:
+    """按配置顺序展开下载线路，直连由调用方按文件类型排在最前或最后。"""
+    if not isinstance(value, (tuple, list)):
+        prefix = normalize_update_mirror(value)
+        if prefix == UPDATE_MIRROR_AUTO:
+            return list(DEFAULT_UPDATE_MIRRORS)
+        return [prefix] if prefix else []
+    prefixes = (normalize_update_mirror(item) for item in value)
+    return list(dict.fromkeys(p for p in prefixes if p and p != UPDATE_MIRROR_AUTO))
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -183,7 +205,7 @@ class Settings:
     # 启动时检查数据仓库有没有新的统计数据，有就下载（按 SHA-256 校验）。
     check_data_updates: bool = True
     auto_update: bool = True
-    update_mirror: str = ""
+    update_mirror: str = UPDATE_MIRROR_AUTO
     # 已校准时，检查三张卡标题区域的间隔（毫秒）。
     scan_interval_ms: int = 300
     # 已校准、没在选海克斯时（三选一关掉 5 秒后）的检查间隔（毫秒）；认出来再按上面那个快扫。
@@ -272,9 +294,10 @@ class Settings:
     overlay_hotkey_mode: str = "legacy"
     overlay_hold_manual: bool = False
     overlay_position: list = field(default_factory=list)
-    # 本机接口只读，关闭后继续截屏识别。旧 use_liveclient 不参与迁移。
+    # 关闭本机读取后继续截屏识别。商店配装另有自动导入开关。
     match_data_enabled: bool = True
     client_data_enabled: bool = True
+    item_set_auto_import: bool = True
     shop_auto_show: bool = True
     death_auto_show: bool = True
     # 悬浮按钮的位置：top-right / top-left。
@@ -353,8 +376,8 @@ class Settings:
                 log.warning("设置文件读不了：%s", e)
         known = {f.name for f in fields(cls)}
         s = cls(**{k: v for k, v in data.items() if k in known and k != "extra"})
-        _check_fields(s, log)
         s.update_mirror = normalize_update_mirror(s.update_mirror)
+        _check_fields(s, log)
         s.extra = {k: v for k, v in data.items() if k not in known and k not in REMOVED}
         if not isinstance(s.user_set, list):
             s.user_set = []

@@ -42,7 +42,7 @@ from urllib.parse import unquote
 import requests
 
 from . import GITHUB_REPO, cloud, official
-from .config import normalize_update_mirror, program_dir
+from .config import UpdateMirror, program_dir, resolve_update_mirrors
 
 log = logging.getLogger(__name__)
 BRANCH = "updates"
@@ -79,25 +79,31 @@ def _github_sources(version: str, prefix: str = "") -> list[str]:
             for ref in (tag_for(version), BRANCH)]
 
 
-def sources_for(version: str, mirror: str = "") -> list[str]:
+def _accelerated_sources(version: str, mirror: UpdateMirror) -> list[str]:
+    return [url for prefix in resolve_update_mirrors(mirror) for url in _github_sources(version, prefix)]
+
+
+def sources_for(version: str, mirror: UpdateMirror = "") -> list[str]:
+    accelerated = _accelerated_sources(version, mirror)
+    if accelerated:
+        return accelerated + _github_sources(version)
     extra = mirror_sources(version)
     site = official_sources(version)
     # 云控 features.official_first=false 退回 1.3.0：备用线路排在官网前面，测速只按速度排；
     # 开着时 update.prefer 指定的那组排第一（默认官网，可以改成 mirrors，比如 123 直链）
     mine = preferred_sources(version)
     first = (extra + site) if not mine or mine == extra else (site + extra)
-    mirror = normalize_update_mirror(mirror)
-    return first + (_github_sources(version, mirror) if mirror else []) + _github_sources(version)
+    return first + _github_sources(version)
 
 
-def manifest_sources(version: str, mirror: str = "") -> list[str]:
+def manifest_sources(version: str, mirror: UpdateMirror = "") -> list[str]:
     """1.3.2：清单先问官网。清单只有几十 KB，官网上的总是最新的；123 没及时同步时也不会读到旧清单。
     云控 features.check_official_first=false 退回 1.3.1：清单和文件用同一个顺序。"""
+    # 清单决定每个文件的校验值。优先直接获取，直连失败才信任配置的加速站。
+    accelerated = _accelerated_sources(version, mirror)
+    if accelerated:
+        return _github_sources(version) + accelerated
     order = sources_for(version)
-    # 清单决定每个文件的校验值。优先直接获取，直连失败才信任用户指定的加速站。
-    mirror = normalize_update_mirror(mirror)
-    if mirror:
-        order += _github_sources(version, mirror)
     if not cloud.feature("check_official_first"):
         return order
     site = official_sources(version)
@@ -1114,13 +1120,13 @@ def _check_writable(cache: Path) -> None:
 
 
 def prepare(version: str, progress=None, root: Path | None = None, sources=None,
-            phase=None, mirror: str = "") -> PreparedPatch:
+            phase=None, mirror: UpdateMirror = "") -> PreparedPatch:
     """查清单、比较、下载。返回与本次暂存及下载前文件状态绑定的计划。
     1.3.2：清单先问官网（manifest_sources）；云控 update.mode="pack" 且清单里有合适的整包时先下整包，
     整包下不了再逐个文件下；逐个文件下时小文件先走官网（update.small_kb），大文件测速、按 update.prefer 排。"""
     given = sources
-    mirror = normalize_update_mirror(mirror)
-    sources = sources or (sources_for(version, mirror) if mirror else sources_for(version))
+    prefixes = resolve_update_mirrors(mirror)
+    sources = sources or (sources_for(version, prefixes) if prefixes else sources_for(version))
     root = root or install_root()
     if root is None:
         raise NeedFullInstall("源码运行，不做增量更新")
@@ -1135,7 +1141,7 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
     _check_writable(cache)
     say = phase or (lambda text: None)  # 界面显示当前在做什么
     say("检查更新文件…")
-    asked = list(given or manifest_sources(version, mirror))
+    asked = list(given or manifest_sources(version, prefixes))
     manifest, base = fetch_manifest(version, asked)
     say("比对本机文件…")
     before: dict[str, str | None] = {}
@@ -1157,7 +1163,10 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
         eligible = [s for s in order if s not in failed]
         delayed = [s for s in order if s in failed]
         if len(eligible) > 1:
-            prefer = _github_sources(version, mirror) if mirror else preferred_sources(version)
+            # 自动模式直接按测速排序，手选线路在速度可接受时优先。
+            prefer = preferred_sources(version)
+            if prefixes:
+                prefer = _github_sources(version, prefixes[0]) if len(prefixes) == 1 else []
             eligible = rank_by_speed(eligible, rel, prefer=prefer, share=cloud.update_prefer_share(),
                                      min_kbps=cloud.update_prefer_kbps(), **probe_options)
         return eligible + delayed

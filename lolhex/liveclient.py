@@ -20,14 +20,18 @@ class LiveSnapshot:
     game_mode: str
 
 
-def _local_get(port, path, headers=None):
+def _local_connection(port):
     """只访问回环接口，独立 TLS 上下文，不使用代理、不跟随跳转。"""
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("本机端口无效")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    conn = HTTPSConnection("127.0.0.1", port, timeout=.8, context=context)
+    return HTTPSConnection("127.0.0.1", port, timeout=.8, context=context)
+
+
+def _local_get(port, path, headers=None):
+    conn = _local_connection(port)
     try:
         conn.request("GET", path, headers=headers or {})
         response = conn.getresponse()
