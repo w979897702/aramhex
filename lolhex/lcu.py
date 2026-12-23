@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import re
+import stat
 import threading
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -18,6 +20,7 @@ from .vision import window
 PHASE = "/lol-gameflow/v1/gameflow-phase"
 SESSION = "/lol-champ-select/v1/session"
 SUMMONER = "/lol-summoner/v1/current-summoner"
+_CLIENT_IMAGES = ("leagueclientux.exe", "leagueclient.exe")
 _item_set_lock = threading.Lock()
 
 
@@ -78,32 +81,55 @@ def _kernel32():
     return kernel
 
 
-def _image_path(pid):
-    """只查询进程映像路径，不读取命令行、内存或其他安装目录。"""
-    kernel = _kernel32()
-    handle = kernel.OpenProcess(0x1000, False, pid)
-    if not handle:
-        return None
-    try:
-        length = wintypes.DWORD(32768)
-        buf = ctypes.create_unicode_buffer(length.value)
-        if kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(length)):
-            return Path(buf.value)
-    finally:
-        kernel.CloseHandle(handle)
+def _handle_path(handle):
+    length = wintypes.DWORD(32768)
+    buf = ctypes.create_unicode_buffer(length.value)
+    if _kernel32().QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(length)):
+        return Path(buf.value)
     return None
 
 
-def client_lockfile():
+def _open_for_query(pid):
+    handle = _kernel32().OpenProcess(0x1000, False, pid)
+    # 只在调用处读取错误码，避免关闭句柄或其他调用改变错误状态。
+    if not handle and window.IS_WINDOWS and ctypes.get_last_error() == 5:
+        raise PermissionError
+    return handle
+
+
+def _image_path(pid):
+    handle = _open_for_query(pid)
+    if not handle:
+        return None
+    try:
+        return _handle_path(handle)
+    finally:
+        _kernel32().CloseHandle(handle)
+
+
+def _client_pid():
     hwnd = window.find_client_window()
     if not hwnd or not window.IS_WINDOWS:
         return None
     pid = wintypes.DWORD()
     ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    path = _image_path(pid.value)
-    if path and path.name.lower() in ("leagueclientux.exe", "leagueclient.exe"):
+    return pid.value or None
+
+
+def client_lockfile():
+    pid = _client_pid()
+    try:
+        path = _image_path(pid) if pid else None
+    except PermissionError:
+        return None
+    if path and path.name.lower() in _CLIENT_IMAGES:
         return path.parent / "lockfile"
     return None
+
+
+def _local_auth(port, secret):
+    headers = {"Authorization": "Basic " + base64.b64encode(b"riot:" + secret).decode("ascii")}
+    return LcuCredentials(port, headers)
 
 
 def _credentials(path):
@@ -120,15 +146,122 @@ def _credentials(path):
     if not 0 < int(port) <= 65535 or not 0 < int(pid) < 2**32:
         return None
     # 锁文件的服务进程必须仍在同一个游戏目录中，避免旧文件指向已被复用的端口。
-    owner = _image_path(int(pid))
-    if not owner or owner.parent != path.parent or owner.name.lower() not in ("leagueclient.exe", "leagueclientux.exe"):
+    try:
+        owner = _image_path(int(pid))
+    except PermissionError:
         return None
-    headers = {"Authorization": "Basic " + base64.b64encode(b"riot:" + secret).decode("ascii")}
-    return LcuCredentials(int(port), headers)
+    if not owner or owner.parent != path.parent or owner.name.lower() not in _CLIENT_IMAGES:
+        return None
+    return _local_auth(int(port), secret)
+
+
+class _UnicodeString(ctypes.Structure):
+    _fields_ = (("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
+                ("Buffer", ctypes.c_void_p))
+
+
+@cache
+def _query_process_info():
+    query = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+    query.argtypes = (wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG,
+                      ctypes.POINTER(wintypes.ULONG))
+    query.restype = wintypes.LONG
+    return query
+
+
+def _process_cmdline(pid) -> str | None:
+    """只查询当前客户端窗口所属进程。权限不足交给界面提示，不尝试提权。"""
+    if not window.IS_WINDOWS or not pid or pid != _client_pid():
+        return None
+    handle = _open_for_query(pid)
+    if not handle:
+        return None
+    try:
+        # 用实际查询句柄核对映像，防止客户端重启后进程号被复用。
+        path = _handle_path(handle)
+        if not path or path.name.lower() not in _CLIENT_IMAGES or pid != _client_pid():
+            return None
+        query = _query_process_info()
+        size = 2048
+        for _ in range(3):
+            buf = ctypes.create_string_buffer(size)
+            used = wintypes.ULONG()
+            # ProcessCommandLineInformation 返回本次缓冲区内的 UNICODE_STRING。
+            status = query(handle, 60, buf, size, ctypes.byref(used)) & 0xFFFFFFFF
+            if status in (0xC0000022, 0xC0000061):  # 访问被拒绝或缺少权限
+                raise PermissionError
+            if status in (0xC0000004, 0xC0000023, 0x80000005):
+                if not size < used.value <= 65536 + ctypes.sizeof(_UnicodeString):
+                    return None
+                size = used.value
+                continue
+            if status or not ctypes.sizeof(_UnicodeString) <= used.value <= size:
+                return None
+            text = _UnicodeString.from_buffer(buf)
+            offset = (text.Buffer or 0) - ctypes.addressof(buf)
+            if (offset < ctypes.sizeof(_UnicodeString) or offset % 2 or text.Length % 2
+                    or not 0 < text.Length <= text.MaximumLength or offset + text.Length > used.value):
+                return None
+            return buf[offset:offset + text.Length].decode("utf-16-le")
+    except (AttributeError, UnicodeDecodeError):
+        return None
+    finally:
+        _kernel32().CloseHandle(handle)
+    return None
+
+
+def parse_cmdline_credentials(cmdline: str) -> LcuCredentials | None:
+    """仅接受完整独立参数。拒绝重复键，不把原始参数放入异常或日志。"""
+    if not isinstance(cmdline, str) or "\0" in cmdline or cmdline.count('"') % 2:
+        return None
+    fields = {}
+    for arg in re.findall(r'(?:[^\s"]+|"[^"]*")+', cmdline):
+        if arg.startswith('"') and arg.endswith('"'):
+            arg = arg[1:-1]
+        key, _, value = arg.partition("=")
+        if key not in ("--app-port", "--remoting-auth-token"):
+            continue
+        if key in fields:
+            return None
+        fields[key] = value[1:-1] if value.startswith('"') and value.endswith('"') else value
+    port = fields.get("--app-port", "")
+    token = fields.get("--remoting-auth-token", "")
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+        return None
+    if (not 1 <= len(token) <= 256 or not token.isascii() or not token.isprintable()
+            or any(c in token for c in "\"' ")):
+        return None
+    return _local_auth(int(port), token.encode("ascii"))
+
+
+def client_credentials() -> LcuCredentials | None:
+    """只有缺失或确为零字节的锁文件允许回退，校验失败不能绕过。"""
+    pid = _client_pid()
+    if not pid:
+        return None
+    path = _image_path(pid)
+    if not path or path.name.lower() not in _CLIENT_IMAGES:
+        return None
+    lock = path.parent / "lockfile"
+    try:
+        info = lock.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if (not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return None
+        if info.st_size:
+            return _credentials(lock)
+    cmd = _process_cmdline(pid)
+    return parse_cmdline_credentials(cmd) if cmd else None
 
 
 def read_selection(path):
-    conn = _credentials(path)
+    return _read_selection(_credentials(path))
+
+
+def _read_selection(conn):
     if not conn:
         return None
     phase = _local_get(conn.port, PHASE, conn.headers)
@@ -163,9 +296,14 @@ def _write_item_sets(sets, creds, can_write=None):
     # 一次锁住完整的读改写过程，避免手动操作和后台导入互相覆盖。
     with _item_set_lock:
         try:
-            conn = creds or _credentials(client_lockfile())
-            if not conn:
-                return False, "未检测到运行中的英雄联盟客户端"
+            conn = creds if creds is not None else client_credentials()
+        except PermissionError:
+            return False, "检测到客户端但无权限读取本机接口，请检查助手与客户端的运行权限"
+        except OSError:
+            conn = None
+        if not conn:
+            return False, "未检测到运行中的英雄联盟客户端"
+        try:
             sid = current_summoner_id(conn)
             path = f"/lol-item-sets/v1/item-sets/{sid}/sets"
             existing = _local_get(conn.port, path, conn.headers)
@@ -203,4 +341,7 @@ class LcuPoller(LiveClientPoller):
     interval = .6
 
     def read(self):
-        return read_selection(client_lockfile())
+        try:
+            return _read_selection(client_credentials())
+        except OSError:
+            return None

@@ -34,7 +34,8 @@ EXISTING = {"accountId": 18, "timestamp": 1, "other": {"keep": True},
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    monkeypatch.setattr(lcu, "client_lockfile", lambda: None)
+    monkeypatch.setattr(lcu, "_client_pid", lambda: None)
+    monkeypatch.setattr(lcu, "_process_cmdline", lambda pid: pytest.fail("禁止访问真实进程"))
     monkeypatch.setattr(liveclient, "HTTPSConnection", lambda *a, **kw: pytest.fail("禁止访问真实客户端"))
 
 
@@ -92,7 +93,7 @@ def test_bad_structure_aborts(bad):
 def client(monkeypatch, tmp_path):
     lock = tmp_path / "lockfile"
     lock.write_bytes(b"LeagueClient:456:34567:mock-token:https")
-    monkeypatch.setattr(lcu, "client_lockfile", lambda: lock)
+    monkeypatch.setattr(lcu, "_client_pid", lambda: 456)
     monkeypatch.setattr(lcu, "_image_path", lambda pid: tmp_path / "LeagueClient.exe" if pid == 456 else None)
     state = SimpleNamespace(calls=[], data=copy.deepcopy(EXISTING), summoner={"summonerId": 42, "accountId": 18},
                             failure=None, before_get=None, threads=[])
@@ -142,6 +143,39 @@ def test_sync_clear_and_already_empty(client, caplog):
     assert client.calls == expected * 2
     assert lcu.remove_item_sets()[0] and client.calls == expected * 2 + expected[:2]
     assert "mock-token" not in caplog.text
+
+
+def test_empty_lockfile_sync_and_clear(client, monkeypatch, caplog):
+    lock = lcu.client_lockfile()
+    lock.write_bytes(b"")
+    calls = []
+
+    def cmdline(pid):
+        calls.append(pid)
+        return '"--app-port=34567" "--remoting-auth-token=mock-fallback"'
+
+    monkeypatch.setattr(lcu, "_process_cmdline", cmdline)
+    assert lcu.sync_item_sets("17", "提莫", STYLES)[0]
+    assert client.data["itemSets"] == PLAYER + item_sets.build_item_sets("17", "提莫", STYLES)
+    assert lcu.remove_item_sets()[0] and client.data["itemSets"] == PLAYER
+    assert calls == [456, 456]
+    assert client.calls == [("GET", lcu.SUMMONER), ("GET", PATH), ("PUT", PATH)] * 2
+    assert lock.read_bytes() == b"" and "mock-fallback" not in caplog.text
+
+
+def test_permission_denied_no_request_or_secret(client, monkeypatch, caplog):
+    creds = lcu.client_credentials()
+    lcu.client_lockfile().write_bytes(b"")
+
+    def denied(pid):
+        raise PermissionError("模拟敏感信息")
+
+    monkeypatch.setattr(lcu, "_process_cmdline", denied)
+    ok, message = lcu.sync_item_sets("17", "提莫", STYLES)
+    assert not ok and "无权限" in message
+    assert "模拟敏感信息" not in message + caplog.text
+    assert not client.calls
+    assert lcu.sync_item_sets("17", "提莫", STYLES, creds=creds)[0]
 
 
 @pytest.mark.parametrize("failure", [("GET", lcu.SUMMONER), ("GET", PATH), ("PUT", PATH)])
