@@ -2,8 +2,8 @@
  "encoding": "gzip",
  "files": {
   "AramHex.exe": {
-   "sha256": "325b0d45d99358bdc9ce584fb87cc4cbb4f11d0ef0213f0fbbda9790cb4e8007",
-   "size": 8878290
+   "sha256": "68c11fe717f73a35be032f339f2212e8e7e8907bf331ea7c80bf158038a8816a",
+   "size": 8893060
   },
   "_internal/PIL/_imaging.cp313-win_amd64.pyd": {
    "sha256": "88756e8e0e3f6180e518da25d379597c861e2d20d716ef001894789b515c1777",
@@ -234,7 +234,7 @@
    "size": 39648
   },
   "_internal/base_library.zip": {
-   "sha256": "1ef39d5056221acd93001990e9d86c88fb30961c5cc3ed476570825d7232e0f0",
+   "sha256": "4c41f0dbad646872b5c0217100dde46048e195009a29a805d8ace2c4ffd1e31b",
    "size": 1409453
   },
   "_internal/certifi/cacert.pem": {
@@ -863,8 +863,8 @@
   }
  },
  "packed": {
-  "AramHex.exe": 8689440,
-  "_internal/base_library.zip": 423534,
+  "AramHex.exe": 8704236,
+  "_internal/base_library.zip": 423132,
   "_internal/lolhex/data/augment_aliases.json": 600,
   "_internal/lolhex/data/bundled/augments.json": 3248,
   "_internal/lolhex/data/bundled/bands/casual/hero_augments.json": 323957,
@@ -952,6 +952,14 @@
   "_internal/vcruntime140_1.dll": 26602
  },
  "packs": {
+  "pack-from-1.3.3.zip": {
+   "files": [
+    "AramHex.exe",
+    "_internal/base_library.zip"
+   ],
+   "sha256": "52a52e9683682420f2a0eb5ee42b18a9fad19797be5e77209bc9ef5d57eee3f0",
+   "size": 9127580
+  },
   "pack-full.zip": {
    "files": [
     "AramHex.exe",
@@ -1042,8 +1050,8 @@
     "_internal/vcruntime140.dll",
     "_internal/vcruntime140_1.dll"
    ],
-   "sha256": "90602051dacecccf5e5c3a46e0bcab46adffba64dc6f8f22cbd5b6ab182a67d2",
-   "size": 21169810
+   "sha256": "c6cb590ad2340fc27655cff161ff5b3f100bd3548cbfe91ae6901e88e68f5e17",
+   "size": 21184204
   }
  },
  "patchable": [
@@ -1136,5 +1144,5 @@
   "AramHex.exe"
  ],
  "schema_version": 1,
- "version": "1.3.3"
+ "version": "1.3.4"
 }
