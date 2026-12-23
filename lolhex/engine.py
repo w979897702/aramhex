@@ -1,10 +1,11 @@
-"""核心调度：英雄识别、海克斯识别与推荐。**不接入 LCU**。
+"""核心调度：英雄识别、海克斯识别与推荐。
 
 线程：
 - data：启动时及定期刷新数据（腾讯官方资料；统计数据有新版本时下载）；
 - observer：只看窗口是否存在——客户端在前台且游戏没开时，截图识别选英雄界面：
   头像比对认出预选栏和我方的英雄（标胜率），OCR 认出自己的英雄名；
-- vision：游戏窗口在前台时截屏识别海克斯三选一。
+- vision：游戏窗口在前台时截屏识别海克斯与商店。
+- lcu / live：分别在选人阶段和局内异步读取本机数据，失效时继续截图识别。
 浮窗只读 snapshot()，并通过 set_hero / rescan / reset_calibration 操作。
 """
 
@@ -24,6 +25,11 @@ from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
 from .panel import hero_panel
+from .data.playstyles import item_metadata
+from .match_session import MatchSession
+from .liveclient import LiveClientPoller
+from .lcu import LcuPoller
+from .vision.shop_detect import ShopDetector
 from .vision import window as win
 from .vision.matcher import NameMatcher, normalize
 
@@ -174,7 +180,14 @@ class Engine:
         self._last_eval_log = None  # 同一个三选一只记一次评估结果
         self._evaluation_revision = 0
         self._panel_cache: tuple[str | None, dict | None] = (None, None)
+        self._match = MatchSession()
+        self._shop = ShopDetector()
+        self._lcu = None
+        self._lcu_session = ""
+        self._poll_revision = 0
         self.state: dict = {
+            "match": self._match.snapshot, "shop_open": False,
+            "selected_style": None, "manual_lock": False,
             "phase": None,  # None / client / ingame
             "hero_id": None, "hero_source": None, "hero_candidates": [],
             "game_window": False, "client_window": False,
@@ -185,14 +198,125 @@ class Engine:
 
     # ---------- 生命周期 ----------
 
+    def sync_playstyles(self):
+        cache = getattr(self.store, "playstyles", None)
+        if cache and getattr(self, "_running", False):
+            cache.enable(self.settings.check_data_updates)
+            self.icons.external_enabled = self.settings.check_data_updates
+
     def start(self) -> None:
-        for name, fn in (("data", self._data_loop), ("observer", self._observer_loop),
+        self._running = True
+        self.sync_playstyles()
+        live = LiveClientPoller(lambda: self._poll_context("ingame"), self._publish_live, self._stop)
+        lcu = LcuPoller(lambda: self._poll_context("client"), self._publish_lcu, self._stop)
+        for name, fn in (("live", live.run), ("lcu", lcu.run),
+                         ("data", self._data_loop), ("observer", self._observer_loop),
                          ("vision", self._vision_loop)):
             threading.Thread(target=fn, name=name, daemon=True).start()
 
     def stop(self) -> None:
+        self._running = False
         self._stop.set()
         self._data_wake.set()
+        if getattr(self.store, "playstyles", None):
+            self.store.playstyles.close()
+        if getattr(self, "icons", None):
+            self.icons.close()
+
+    def _reset_match(self):
+        self._match = MatchSession()
+        self._shop = ShopDetector()
+        self.state.update(match=self._match.snapshot, shop_open=False)
+        self._lcu = None
+
+    def _poll_context(self, phase):
+        with self._lock:
+            enabled = self.settings.match_data_enabled if phase == "ingame" else self.settings.client_data_enabled
+            if enabled and self.state["phase"] == phase and not self._stop.is_set():
+                return self._match.session_id, self._poll_revision
+        return None
+
+    def local_settings_changed(self):
+        with self._lock:
+            self._poll_revision += 1
+            if not self.settings.shop_auto_show:
+                self._shop = ShopDetector()
+                self.state["shop_open"] = False
+            if not self.settings.match_data_enabled and self.state["phase"] == "ingame":
+                self.state["match"] = self._match.update(self._match.session_id, None, {})
+            if not self.settings.client_data_enabled:
+                self._lcu = None
+                self.state["match"] = self._match.set_lcu(False)
+
+    def _publish_live(self, epoch, sample):
+        hid = self.store.resolve_hero(sample.hero_name) if sample else None
+        metadata = item_metadata() if sample else {}
+        changed = False
+        with self._lock:
+            if epoch is None or epoch != self._poll_context("ingame"):
+                return
+            if hid and not self._manual_hero:
+                changed = self.state["hero_id"] != hid
+                self._set(hero_id=hid, hero_source="liveclient", hero_candidates=[])
+            styles = self._current_playstyles()
+            self.state["match"] = self._match.update(self._match.session_id, sample, metadata, styles,
+                                                     self.state.get("selected_style"))
+        if changed:
+            self._prefetch_hero(hid)
+
+    def _merge_lcu(self, screen):
+        """接口提供英雄编号，截图提供已对齐的头像坐标，不按列表下标猜测位置。"""
+        screen = screen or {}
+        selected = self._lcu
+        merged = {"mine": selected.mine, "session_id": selected.session_id}
+        if screen.get("cards"):
+            merged["cards"] = screen["cards"]
+        for kind in ("team", "bench"):
+            positions = {r["hero_id"]: r["box"] for r in screen.get(kind, ()) if r.get("box")}
+            rows = []
+            for hid in getattr(selected, kind):
+                row = self.hero_brief(hid)
+                if hid in positions:
+                    row["box"] = positions[hid]
+                rows.append(row)
+            merged[kind] = rows
+        return merged
+
+    def _publish_lcu(self, epoch, selection):
+        changed = None
+        with self._lock:
+            if epoch is None or epoch != self._poll_context("client"):
+                return
+            if not selection:
+                self._lcu = None
+                self.state["match"] = self._match.set_lcu(selection is False)
+                if selection is False:
+                    self._apply_champ_select(False)
+                return
+            if self._lcu_session and selection.session_id and self._lcu_session != selection.session_id:
+                self._clear_selection()
+                self.state["champ_select"] = None
+            if not self._manual_hero and selection.mine and selection.mine in self.store.heroes:
+                if selection.mine != self.state["hero_id"]:
+                    changed = selection.mine
+                self._set(hero_id=selection.mine, hero_source="lcu", hero_candidates=[])
+            self._lcu_session = selection.session_id
+            self._lcu = selection
+            self._cs_last_seen, self._cs_gone_since = time.monotonic(), None
+            self.state["champ_select"] = self._merge_lcu(self.state.get("champ_select"))
+            self.state["match"] = self._match.set_lcu(True)
+        if changed:
+            self._prefetch_hero(changed)
+
+    def _shop_step(self, rect, now, visible):
+        if self.state["phase"] != "ingame":
+            return
+        detector = self._shop
+        opened = detector.scan(rect, now, enabled=self.settings.shop_auto_show,
+                               offer=visible or bool(self.state.get("offer")))
+        with self._lock:
+            if detector is self._shop and self.state["phase"] == "ingame":
+                self.state["shop_open"] = opened and self.settings.shop_auto_show
 
     def cloud_changed(self) -> None:
         """收到云控后让后台重算资料到期时间，不能继续等待旧的长间隔。"""
@@ -201,6 +325,19 @@ class Engine:
     def snapshot(self) -> dict:
         with self._lock:
             s = copy.deepcopy(self.state)
+            styles = self._current_playstyles()
+            if styles:
+                s["selected_style"] = styles.select(s.get("selected_style")).key
+            match = s.get("match")
+            if match:
+                s.update(owned_items=match.owned_items, live_connected=match.live_connected,
+                         lcu_connected=match.lcu_connected, suggested_style=match.suggested_style,
+                         purchased_after_first=match.purchased_after_first_offer,
+                         death_seq=match.death_event_seq, is_dead=match.is_dead,
+                         gold=match.gold, first_legendary=match.first_legendary)
+        if match:
+            recommend.decorate_destiny(s.get("evaluation"), s.get("selected_style"), match.first_legendary,
+                                       styles)
         s["data"] = self.store.status()
         s["settings"] = {"show_winrate": self.settings.show_winrate, "badge_position": self.settings.badge_position,
                          "overlay_on_demand": self.on_demand()}
@@ -216,7 +353,51 @@ class Engine:
 
     def _set(self, **kw) -> None:
         with self._lock:
+            if (("hero_id" in kw and kw["hero_id"] != self.state.get("hero_id")) or
+                    (kw.get("phase") == "ingame" and self.state.get("phase") != "ingame")):
+                self.state.update(selected_style=None, manual_lock=False)
+            if hasattr(self, "_match") and any(
+                    key in kw and kw[key] != self.state.get(key) for key in ("phase", "hero_id")):
+                self._reset_match()
+                if "phase" in kw and self.state["phase"] != kw["phase"]:
+                    self._lcu_session = ""
             self.state.update(kw)
+
+    def _current_playstyles(self):
+        """持有引擎锁时只查流派内存缓存，不构建面板或获取资料库锁。"""
+        hid = self.state.get("hero_id")
+        if not hid:
+            return None
+        cache = getattr(self.store, "playstyles", None)
+        if cache:
+            # 面板收起期间预取仍会完成，优先使用后台发布的最新版本。
+            styles = cache.get(hid)
+            if styles:
+                return styles
+        cached_id, panel = getattr(self, "_panel_cache", (None, None))
+        return panel.get("playstyles") if panel and cached_id == hid else None
+
+    @property
+    def selected_style(self):
+        with self._lock:
+            selected = self.state.get("selected_style")
+            styles = self._current_playstyles()
+            return styles.select(selected).key if styles else selected
+
+    def set_playstyle(self, style_key, hero_id=None):
+        """仅接受当前英雄的选择，防止旧标签的延迟点击串到下一位英雄。"""
+        hid = self.state.get("hero_id")
+        if not hid or (hero_id is not None and hero_id != hid):
+            return False
+        panel = self.hero_panel(hid)
+        styles = panel and panel.get("playstyles")
+        if not styles or (style_key and styles.select(style_key).key != style_key):
+            return False
+        with self._lock:
+            if self.state.get("hero_id") != hid:
+                return False
+            self.state.update(selected_style=style_key or None, manual_lock=bool(style_key))
+        return True
 
     # ---------- 玩家操作 ----------
 
@@ -288,7 +469,10 @@ class Engine:
             snapshot = official.snapshot if official is not None else None
             dataset = getattr(self.store, "dataset", None)
             rarity_rules = cloud.get()["augments"]["rarity_fix"]
+            cache = getattr(self.store, "playstyles", None)
+            styles = cache.get(hid) if cache and hid else None
             if (self._panel_cache[0] == hid and self._panel_cache[1]
+                    and getattr(self, "_panel_styles", None) is styles
                     and getattr(self, "_panel_snapshot", None) is snapshot
                     and getattr(self, "_panel_dataset", None) is dataset
                     and getattr(self, "_panel_rarity_rules", None) == rarity_rules):
@@ -296,6 +480,7 @@ class Engine:
             p = hero_panel(self.store, hid, self.settings.smoothing_games,
                            allow_network=False) if hid else None
             self._panel_cache = (hid, p)
+            self._panel_styles = styles
             self._panel_snapshot = snapshot
             self._panel_dataset = dataset
             self._panel_rarity_rules = rarity_rules
@@ -416,6 +601,8 @@ class Engine:
                 "grade": rank_grade(rank, total)}
 
     def _prefetch_hero(self, hid: str) -> None:
+        if getattr(self.store, "playstyles", None):
+            self.store.playstyles.get(hid)
         self.store.hero(hid)
         self._panel_cache = (None, None)
         self._reevaluate()
@@ -454,8 +641,12 @@ class Engine:
         return 3.0
 
     def _set_hero_auto(self, hid: str, source: str) -> None:
-        if self.state["hero_id"] != hid:
+        with self._lock:
+            if self._manual_hero or (source == "ocr" and self._lcu):
+                return
+            changed = self.state["hero_id"] != hid
             self._set(hero_id=hid, hero_source=source)
+        if changed:
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
             self._reevaluate()
 
@@ -480,6 +671,11 @@ class Engine:
     CS_NEW_GAP = 90.0    # 这么久完全没看到选英雄界面（切到别的窗口、排队）再看到，也算新的一把：大乱斗选英雄不会这么长
 
     def _apply_champ_select(self, cs, img=None) -> None:
+        with self._lock:
+            if getattr(self, "_lcu", None) and self.settings.client_data_enabled:
+                if cs:
+                    self.state["champ_select"] = self._merge_lcu(cs)
+                return
         now = time.monotonic()
         if cs is False:
             if self._cs_gone_since is None and self._cs_last_seen:
@@ -608,9 +804,12 @@ class Engine:
         with self._lock:
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
             self._manual_hero = False
+            self._lcu_session = ""
+            if hasattr(self, "_match"):
+                self._reset_match()
             self._last_eval_log = None
             self._evaluation_revision += 1
-            self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
+            self.state.update(hero_id=None, hero_source=None, hero_candidates=[], selected_style=None, manual_lock=False,
                               offer=None, evaluation=None)
 
     def _on_game_end(self) -> None:
@@ -979,6 +1178,8 @@ class Engine:
                             self._on_offer(None)
                 except Exception:
                     log.exception("三选一评估异常")
+            if getattr(self, "_running", False) and self.state["phase"] == "ingame":
+                self._shop_step(rect, now, visible)
             self._stop.wait(0.1)
 
     def _scan_invalid_reason(self, context) -> str | None:
@@ -1152,6 +1353,8 @@ class Engine:
         with self._lock:
             prev = self.state.get("offer")
             if offer is None:
+                if prev and self.state.get("phase") == "ingame" and hasattr(self, "_match"):
+                    self._match.first_offer_closed()
                 self._evaluation_revision += 1
                 self.state.update(offer=None, evaluation=None)
                 return

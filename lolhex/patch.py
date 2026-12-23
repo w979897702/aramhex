@@ -8,7 +8,7 @@
     files/<相对路径>      原文件，给 1.0.3（只认原文件）从 GitHub 下载用
     pack/pack-*.zip      整包（1.3.2），清单的 packs 写大小、SHA-256、包里的文件，见 choose_pack
 下载顺序（1.3.1）：官网 → 云控配置的备用地址 → GitHub。官网能连上、测速不低于最快线路的一半就用官网
-（官网流量免费，备用线路要花钱）。1.1.7 起不再用 jsDelivr。只有官方安装包会自动更新，见 official.py。
+（官网流量免费，备用线路要花钱）。自有打包版直连 GitHub，可配置可信下载加速前缀。
 1.3.2：清单先问官网；压缩后小于 update.small_kb 的文件先走官网，大文件测速、按 update.prefer 排；
 同一条线路复用连接，断了接着下（Range）。update.mode="pack" 时先下一个整包，下不了再逐个文件下。
 
@@ -42,7 +42,7 @@ from urllib.parse import unquote
 import requests
 
 from . import GITHUB_REPO, cloud, official
-from .config import program_dir
+from .config import normalize_update_mirror, program_dir
 
 log = logging.getLogger(__name__)
 BRANCH = "updates"
@@ -74,23 +74,30 @@ def preferred_sources(version: str) -> list[str]:
     return official_sources(version)
 
 
-def sources_for(version: str) -> list[str]:
-    tag = tag_for(version)
+def _github_sources(version: str, prefix: str = "") -> list[str]:
+    return [f"{prefix}https://raw.githubusercontent.com/{GITHUB_REPO}/{ref}"
+            for ref in (tag_for(version), BRANCH)]
+
+
+def sources_for(version: str, mirror: str = "") -> list[str]:
     extra = mirror_sources(version)
     site = official_sources(version)
     # 云控 features.official_first=false 退回 1.3.0：备用线路排在官网前面，测速只按速度排；
     # 开着时 update.prefer 指定的那组排第一（默认官网，可以改成 mirrors，比如 123 直链）
     mine = preferred_sources(version)
     first = (extra + site) if not mine or mine == extra else (site + extra)
-    return (first + [f"https://raw.githubusercontent.com/{GITHUB_REPO}/{tag}"]
-            # 分支地址兜底（1.0.3 发布时还没有 tag）；清单版本对不上会被跳过
-            + [f"https://raw.githubusercontent.com/{GITHUB_REPO}/{BRANCH}"])
+    mirror = normalize_update_mirror(mirror)
+    return first + (_github_sources(version, mirror) if mirror else []) + _github_sources(version)
 
 
-def manifest_sources(version: str) -> list[str]:
+def manifest_sources(version: str, mirror: str = "") -> list[str]:
     """1.3.2：清单先问官网。清单只有几十 KB，官网上的总是最新的；123 没及时同步时也不会读到旧清单。
     云控 features.check_official_first=false 退回 1.3.1：清单和文件用同一个顺序。"""
     order = sources_for(version)
+    # 清单决定每个文件的校验值。优先直接获取，直连失败才信任用户指定的加速站。
+    mirror = normalize_update_mirror(mirror)
+    if mirror:
+        order += _github_sources(version, mirror)
     if not cloud.feature("check_official_first"):
         return order
     site = official_sources(version)
@@ -149,6 +156,11 @@ class PreparedPatch:
 
 def discard_prepared(prepared: PreparedPatch) -> None:
     shutil.rmtree(prepared.staging, ignore_errors=True)
+    if prepared.staging.parent == prepared.root / STAGE_ROOT:
+        try:
+            prepared.staging.parent.rmdir()
+        except OSError:
+            pass  # 其他下载还在使用这个目录
 
 
 # _internal 下的 VC++ 运行库是打包时从打包机的系统目录收进来的（1.0.0 的 msvcp140.dll 是 14.51），
@@ -1084,22 +1096,31 @@ def check_path_length(root: Path, rels: list[str]) -> None:
                           "请把软件重新安装（或把便携版解压）到短一点的文件夹，比如 D:\\AramHex。")
 
 
-def _check_writable(root: Path) -> None:
-    probe = Path(root) / f".aramhex-write-test-{os.getpid()}"
+def _check_writable(cache: Path) -> None:
+    """在请求清单前实际试写，避免 Windows 的目录权限检查误报可写。"""
+    created = not cache.exists()
     try:
-        probe.write_bytes(b"")
-        probe.unlink()
+        cache.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache, prefix="p-") as folder:
+            (Path(folder) / "probe").write_bytes(b"")
     except OSError as e:
-        raise NotWritable(f"{root}：{e}") from e
+        raise NotWritable(f"{cache}：{e}") from e
+    finally:
+        if created:
+            try:
+                cache.rmdir()
+            except OSError:
+                pass  # 暂存目录已被其他下载使用
 
 
 def prepare(version: str, progress=None, root: Path | None = None, sources=None,
-            phase=None) -> PreparedPatch:
+            phase=None, mirror: str = "") -> PreparedPatch:
     """查清单、比较、下载。返回与本次暂存及下载前文件状态绑定的计划。
     1.3.2：清单先问官网（manifest_sources）；云控 update.mode="pack" 且清单里有合适的整包时先下整包，
     整包下不了再逐个文件下；逐个文件下时小文件先走官网（update.small_kb），大文件测速、按 update.prefer 排。"""
     given = sources
-    sources = sources or sources_for(version)
+    mirror = normalize_update_mirror(mirror)
+    sources = sources or (sources_for(version, mirror) if mirror else sources_for(version))
     root = root or install_root()
     if root is None:
         raise NeedFullInstall("源码运行，不做增量更新")
@@ -1110,10 +1131,11 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
         raise IncompleteRollback("上次安装尚未完成，请使用完整安装包修复；已保留原有备份。")
     if rollback_incomplete(root):
         raise IncompleteRollback("上次更新未能完整还原，请重新下载安装包（便携版解压到新目录）；已保留旧文件备份")
-    _check_writable(root)  # 下载前就查，不让玩家白等，也不误报成下载失败
+    cache = _contained_path(root, STAGE_ROOT)
+    _check_writable(cache)
     say = phase or (lambda text: None)  # 界面显示当前在做什么
     say("检查更新文件…")
-    asked = list(given or manifest_sources(version))
+    asked = list(given or manifest_sources(version, mirror))
     manifest, base = fetch_manifest(version, asked)
     say("比对本机文件…")
     before: dict[str, str | None] = {}
@@ -1135,7 +1157,8 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
         eligible = [s for s in order if s not in failed]
         delayed = [s for s in order if s in failed]
         if len(eligible) > 1:
-            eligible = rank_by_speed(eligible, rel, prefer=preferred_sources(version), share=cloud.update_prefer_share(),
+            prefer = _github_sources(version, mirror) if mirror else preferred_sources(version)
+            eligible = rank_by_speed(eligible, rel, prefer=prefer, share=cloud.update_prefer_share(),
                                      min_kbps=cloud.update_prefer_kbps(), **probe_options)
         return eligible + delayed
 
@@ -1147,7 +1170,6 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
     big = [r for r in changed if not small_limit or (packed.get(r) if gz and packed.get(r)
                                                       else manifest["files"][r]["size"]) >= small_limit]
     pick = choose_pack(manifest, changed) if cloud.update_mode() == "pack" else None
-    cache = _contained_path(root, STAGE_ROOT)
     try:
         cache.mkdir(exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix="p-", dir=cache))
@@ -1202,6 +1224,10 @@ def blockers(previous: dict, current: dict) -> list[str]:
     return sorted(out)
 
 
+class IncrementalBlocked(SystemExit):
+    """只在底层文件变化时允许发布脚本改为生成新基线。"""
+
+
 def main(argv=None) -> int:
     """发版用：python -m lolhex.patch <程序目录> <版本> <输出目录> [旧版本的 manifest.json ...]，生成 updates 分支的内容。
     给了旧版本的清单就检查那一版的老用户能不能增量更新，不能就不生成；每个旧版本再打一个只含变了的文件的整包
@@ -1214,7 +1240,7 @@ def main(argv=None) -> int:
     for prev in previous:
         stopped = blockers(prev, build_manifest(root, version))
         if stopped:
-            raise SystemExit(f"{prev.get('version')} 不能增量更新到这一版：\n  " + "\n  ".join(stopped))
+            raise IncrementalBlocked(f"{prev.get('version')} 不能增量更新到这一版：\n  " + "\n  ".join(stopped))
     m = {**build_manifest(root, version), "encoding": "gzip"}
     shutil.rmtree(out, ignore_errors=True)
     packed = 0
@@ -1251,4 +1277,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except IncrementalBlocked as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(2) from None

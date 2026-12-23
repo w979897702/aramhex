@@ -6,7 +6,7 @@ import pytest
 import requests
 
 from conftest import BACKUP_SITE as CN, SITE as WEBSITE
-from lolhex import cloud, patch, rank, update
+from lolhex import cloud, patch, update
 
 NEW = "https://new.example.cn"
 
@@ -36,7 +36,7 @@ def use(monkeypatch, raw):
 
 def test_default_is_builtin_site():
     assert cloud.sites() == [WEBSITE, CN] and cloud.site() == WEBSITE
-    assert "api" not in cloud.get()["rank"] and "url" not in cloud.get()["logs"]  # 地址只由官方模块给
+    assert "rank" not in cloud.get() and "url" not in cloud.get()["logs"]  # 地址只由官方模块给
 
 
 def test_site_urls_are_validated():
@@ -47,15 +47,11 @@ def test_site_urls_are_validated():
     assert cloud._merge({"site": {"urls": many}})["site"]["urls"] == ["https://a.cn", "https://b.cn", "https://c.cn:8443"]
 
 
-def test_resources_and_rank_get_the_site_list(monkeypatch, fake_official):
+def test_resources_get_the_site_list(monkeypatch, fake_official):
     use(monkeypatch, {"site": {"urls": [NEW]}})
     assert cloud.sites() == [NEW, WEBSITE, CN] and cloud.site() == NEW
     cloud.fetch("official://data/latest.json")
     assert fake_official.calls[-1][:3] == ("data", "latest.json", [NEW, WEBSITE, CN])
-    fake_official.rank_result = (404, {"error": "没有查到"})
-    with pytest.raises(rank.RankError):
-        rank.lookup("a#1")
-    assert fake_official.rank_calls[-1][1] == [NEW, WEBSITE, CN]
     # 云控里写的日志地址不收
     assert "url" not in cloud._merge({"logs": {"url": "https://evil.example/api/logs"}})["logs"]
     assert cloud.own(f"{NEW}/u/data") and cloud.own(f"{WEBSITE}/config.json") and not cloud.own("https://github.com/x")
@@ -100,7 +96,7 @@ def test_update_patch_and_links_use_new_site_first(monkeypatch):
         if url.startswith(NEW):
             raise update.requests.ConnectionError("down")
         return Resp({"version": "1.0.0"})
-    monkeypatch.setattr(update.requests, "get", get)
+    monkeypatch.setattr(cloud, "get_update", get)
     assert update.check("1.0.0") is None
     assert asked[:2] == [f"{NEW}/u/latest.json", f"{WEBSITE}/u/latest.json"]
 

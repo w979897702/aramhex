@@ -1,0 +1,300 @@
+"""自有发布仓库、镜像回退、静默下载和回大厅提示，所有下载均离线模拟。"""
+
+import hashlib
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+import requests
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from lolhex import DATA_REPO, GITHUB_REPO, cloud, official, patch, update
+from lolhex.config import Settings, normalize_update_mirror
+from lolhex.engine import Engine
+from lolhex.ui import mainwindow
+
+MIRROR = "https://proxy.example/"
+RAW = f"https://raw.githubusercontent.com/{GITHUB_REPO}/updates"
+VERSION = "9.9.9"
+BODY = b"AramHex"
+SHA = hashlib.sha256(BODY).hexdigest()
+INFO = {"version": VERSION, "url": "https://github.com/setup", "file": "AramHex-Setup-9.9.9.exe", "sha256": SHA}
+
+
+def response(content):
+    r = requests.Response()
+    r.status_code = 200
+    r._content = content if isinstance(content, bytes) else json.dumps(content).encode()
+    r._content_consumed = True
+    return r
+
+
+@pytest.mark.source
+def test_only_frozen_build_opens_update_gate(monkeypatch):
+    assert GITHUB_REPO == "w979897702/aramhex" and DATA_REPO == "czgreat/aramhex-data"
+    assert not official.updatable()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert official.updatable()
+    assert not (official.available() or official.expected() or official.broken())
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("", ""), ("  https://proxy.example  ", MIRROR), (MIRROR + "gh///", MIRROR + "gh/"),
+    ("https://proxy.example:8443", "https://proxy.example:8443/"), ("http://proxy.example", ""),
+    ("https://", ""), ("https://a:b@host", ""), ("https://host:65536", ""), ("https://a b", ""),
+    ("https://host?url=", ""), ("https://host/#", ""), ("https://[", ""), ("https://a\\b", ""), (None, ""),
+])
+def test_update_settings(tmp_path, value, expected):
+    assert Settings().auto_update and Settings().update_mirror == ""
+    assert normalize_update_mirror(value) == expected
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(auto_update=False, update_mirror=value)), encoding="utf-8")
+    s = Settings.load(path)
+    assert not s.auto_update and s.update_mirror == expected
+    assert s.save(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["update_mirror"] == expected
+
+
+@pytest.mark.parametrize("direct_ok", [True, False])
+def test_digest_preferred_and_sums_fallback(monkeypatch, direct_ok):
+    calls = []
+    setup = dict(name=INFO["file"], digest="sha256:" + SHA, browser_download_url=INFO["url"])
+    url = INFO["url"] + "/sums"
+
+    def get(target, **kwargs):
+        calls.append(target)
+        if target == update.API:
+            return response(dict(tag_name="v" + VERSION, assets=[setup, dict(name=update.SUMS, browser_download_url=url)]))
+        if target == url and not direct_ok:
+            raise requests.ConnectionError("直连失败")
+        return response(f"{SHA} *{INFO['file']}".encode())
+
+    monkeypatch.setattr(requests, "get", get)
+    assert update.check("1.0.0", mirror=MIRROR)["sha256"] == SHA
+    assert calls == [update.API]
+    del setup["digest"]
+    assert update.check("1.0.0", mirror=MIRROR)["sha256"] == SHA
+    assert calls[1:] == [update.API, url] + ([] if direct_ok else [MIRROR + url])
+
+
+def test_api_unreachable_only_offers_patch(monkeypatch):
+    def get(url, **kwargs):
+        if url == update.API:
+            raise requests.ConnectionError("接口离线")
+        assert url == MIRROR + RAW + "/manifest.json"
+        return response({"version": VERSION})
+
+    monkeypatch.setattr(requests, "get", get)
+    info = update.check("1.0.0", strict=True, mirror=MIRROR)
+    assert info["version"] == VERSION and not info["url"] and not info["sha256"]
+    assert not update.VERSION_MIRRORS
+
+
+@pytest.mark.parametrize("failure", ["断线", "过慢", "校验失败"])
+def test_installer_fallback_and_sha(monkeypatch, tmp_path, failure):
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url.startswith(MIRROR):
+            if failure == "断线":
+                raise requests.ConnectionError("断线")
+            if failure == "过慢":
+                raise update.SlowDownload()
+            return response(b"bad")
+        return response(BODY)
+
+    monkeypatch.setattr(cloud, "get_update", get)
+    path = update.download(INFO, folder=tmp_path, mirror=MIRROR)
+    assert path.read_bytes() == BODY and calls == [MIRROR + INFO["url"], INFO["url"]]
+    with pytest.raises(ValueError, match="校验失败"):
+        update.download(dict(INFO, sha256="0" * 64), folder=tmp_path, mirror=MIRROR)
+    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == BODY
+
+
+@pytest.mark.source
+@pytest.mark.parametrize("direct_manifest", [True, False])
+def test_patch_manifest_direct_files_accelerated(tmp_path, monkeypatch, direct_manifest):
+    monkeypatch.setattr(official, "updatable", lambda: True)
+    direct = [RAW + "-v" + VERSION, RAW]
+    proxies = [MIRROR + url for url in direct]
+    assert patch.sources_for(VERSION, MIRROR) == proxies + direct
+    assert patch.manifest_sources(VERSION, MIRROR) == direct + proxies
+    manifest = dict(schema_version=1, version=VERSION, files={patch.EXE: dict(size=len(BODY), sha256=SHA)},
+                    patchable=[patch.EXE])
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        if url.endswith("manifest.json"):
+            if direct_manifest or url.startswith(MIRROR):
+                return response(manifest)
+        elif not url.startswith(MIRROR) or not direct_manifest:
+            return response(BODY)
+        raise requests.ConnectionError("这条线路不可用")
+
+    monkeypatch.setattr(cloud, "get_update", get)
+    (tmp_path / patch.EXE).write_bytes(b"old")
+    prepared = patch.prepare(VERSION, root=tmp_path, mirror=MIRROR)
+    assert (prepared.staging / patch.EXE).read_bytes() == BODY and (tmp_path / patch.EXE).read_bytes() == b"old"
+    assert calls[0] == direct[0] + "/manifest.json"
+    files = [url for url in calls if "/files/" in url]
+    assert files[0].startswith(MIRROR)
+    assert files[-1].startswith(RAW if direct_manifest else MIRROR)
+    patch.discard_prepared(prepared)
+
+
+@pytest.fixture
+def window(store, tmp_path, monkeypatch, registry):
+    app = QApplication.instance() or QApplication([])
+    engine = Engine(Settings(seen_welcome=True, update_mirror=MIRROR), home=tmp_path, store=store)
+    win = mainwindow.MainWindow(engine, SimpleNamespace(set_visible=lambda *_: None))
+    win.timer.stop()
+    win._notify_timer.stop()
+    win._update_timer.stop()
+    monkeypatch.setattr(patch, "install_root", lambda: tmp_path)
+    monkeypatch.setattr(mainwindow, "is_portable", lambda: False)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: pytest.fail("后台不应弹提示"))
+    monkeypatch.setattr(QMessageBox, "exec", lambda *a: pytest.fail("后台不应抢焦点"))
+    monkeypatch.setattr(win, "_offer_manual", lambda *a: pytest.fail("不应弹手动下载框"))
+    yield win
+    win._discard_staged_update()
+    win.deleteLater()
+    engine.stop()
+    app.processEvents()
+
+
+def finish_download(win):
+    assert win._worker.wait(5000)
+    for _ in range(3):
+        QApplication.processEvents()
+    assert win._worker is None
+
+
+@pytest.mark.parametrize("kind", ["patch", "installer"])
+def test_silent_lifecycle(window, monkeypatch, tmp_path, kind):
+    win = window
+    win.engine._set(phase="ingame")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    prepared = patch.PreparedPatch(tmp_path, VERSION, [], [], staging, {}, {})
+    payload = prepared if kind == "patch" else str(tmp_path / INFO["file"])
+    calls = []
+
+    def prepare(version, *args, **kwargs):
+        calls.append(kwargs["mirror"])
+        if kind == "installer":
+            raise patch.NeedFullInstall()
+        return prepared
+
+    def download(info, *args, **kwargs):
+        calls.append((kwargs["mirror"], kwargs["slow_bps"]))
+        return payload
+
+    monkeypatch.setattr(patch, "prepare", prepare)
+    monkeypatch.setattr(update, "download", download)
+    win._update_found(INFO)
+    assert win._worker.silent
+    finish_download(win)
+    assert calls == ([MIRROR] if kind == "patch" else [MIRROR, (MIRROR, 0)])
+    assert win._staged_update == dict(kind=kind, version=VERSION, payload=payload, prompted=False)
+    win._notify_tick()
+    win.engine._set(phase="client", champ_select={"bench": []})
+    win._notify_tick()
+    win.engine._set(champ_select=None)
+    win._popup_open = True
+    win._notify_tick()
+    win._popup_open = False
+    prompts, applied = [], []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: prompts.append(box.text()))
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box.defaultButton())
+    monkeypatch.setattr(win, "_apply_patch" if kind == "patch" else "_install", applied.append)
+    win._notify_tick()
+    win._update_found(INFO)
+    win._notify_tick()
+    assert len(prompts) == 1 and VERSION in prompts[0] and not applied
+    assert win.btn_update.text() == "立即重启更新"
+    win.btn_update.click()
+    win._discard_staged_update()
+    assert applied == [payload] and staging.exists()
+
+
+@pytest.mark.parametrize("error", [patch.PathTooLong, patch.NotWritable, patch.NeedFullInstall,
+                                   requests.ConnectionError, update.SlowDownload])
+def test_silent_failure_once(window, monkeypatch, error):
+    def fail(*a, **kw):
+        raise error("下载失败")
+
+    monkeypatch.setattr(patch, "prepare", fail)
+    monkeypatch.setattr(mainwindow, "is_portable", lambda: True)
+    monkeypatch.setattr(update, "pan_links", lambda: pytest.fail("静默失败不获取网盘信息"))
+    window._update_found(INFO)
+    finish_download(window)
+    assert window._silent_failed_version == VERSION and window.btn_update.isEnabled()
+    window._update_found(INFO)
+    assert window._worker is None and not window._staged_update
+
+
+def test_replace_and_quit_cleanup(window, tmp_path):
+    window.engine._set(phase="ingame")
+    for name in ("first", "second"):
+        staging = tmp_path / name
+        staging.mkdir()
+        window._on_staged_patch(patch.PreparedPatch(tmp_path, VERSION, [], [], staging, {}, {}))
+    assert not (tmp_path / "first").exists() and staging.exists()
+    window._discard_staged_update()
+    assert not staging.exists()
+
+
+def test_settings_controls(window):
+    window.set_auto_update.click()
+    window.set_update_mirror.setText("https://another.example")
+    window.set_update_mirror.editingFinished.emit()
+    saved = Settings.load()
+    assert not saved.auto_update and saved.update_mirror == "https://another.example/"
+    window.set_update_mirror.setText("http://invalid.example")
+    window.set_update_mirror.editingFinished.emit()
+    assert window.set_update_mirror.text() == Settings.load().update_mirror == ""
+
+
+def test_check_to_download_then_confirm_in_lobby(window, tmp_path, monkeypatch):
+    prepared = patch.PreparedPatch(tmp_path, VERSION, [], [], tmp_path / "ready", {}, {})
+    calls = []
+
+    def check(current, *, strict, mirror):
+        calls.append((strict, mirror))
+        return INFO
+
+    monkeypatch.setattr(cloud, "refresh", lambda: {})
+    monkeypatch.setattr(update, "check", check)
+    monkeypatch.setattr(patch, "prepare", lambda *a, **k: prepared)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: calls.append(box.text()))
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: next(
+        b for b in box.buttons() if b.text() == "立即重启更新"))
+    monkeypatch.setattr(window, "_apply_patch", calls.append)
+    window.check_update()
+    assert window._worker.wait(5000)
+    QApplication.processEvents()
+    if window._worker:
+        finish_download(window)
+    assert calls[0] == (False, MIRROR) and VERSION in calls[1] and calls[2] == prepared
+    assert window._staged_update is None
+
+
+def test_restart_rechecks_game_and_installer_hash(window, tmp_path, monkeypatch):
+    window._update_info = INFO
+    path = tmp_path / INFO["file"]
+    path.write_bytes(BODY)
+    errors = []
+    monkeypatch.setattr(window, "_update_failed", errors.append)
+    monkeypatch.setattr(update, "launch_installer", lambda *_: pytest.fail("不应启动安装程序"))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: window.engine._set(phase="ingame"))
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: next(
+        b for b in box.buttons() if b.text() == "立即重启更新"))
+    window._on_staged_installer(str(path))
+    assert window._staged_update and not window._staged_update["prompted"]
+    window.engine._set(phase="client")
+    path.write_bytes(b"changed")
+    window.btn_update.click()
+    assert errors and "校验失败" in errors[0]

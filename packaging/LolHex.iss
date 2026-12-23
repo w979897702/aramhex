@@ -18,10 +18,10 @@
 AppId={{1107079E-6C48-46FD-938D-04B1C3EA9A72}
 AppName=AramHex 海克斯大乱斗助手
 AppVersion={#AppVersion}
-AppPublisher=czgreat
-AppPublisherURL=https://github.com/czgreat/aramhex
-AppSupportURL=https://github.com/czgreat/aramhex/issues
-AppUpdatesURL=https://github.com/czgreat/aramhex/releases
+AppPublisher=w979897702
+AppPublisherURL=https://github.com/w979897702/aramhex
+AppSupportURL=https://github.com/w979897702/aramhex/issues
+AppUpdatesURL=https://github.com/w979897702/aramhex/releases
 DefaultDirName={localappdata}\Programs\AramHex
 DefaultGroupName=海克斯大乱斗助手
 ; 装到用户目录，不需要管理员权限；始终"只为当前用户安装"（卸载信息写在 HKCU），在线更新才能改「应用」列表里的版本号

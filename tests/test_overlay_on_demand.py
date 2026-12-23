@@ -205,7 +205,7 @@ def test_typing_in_details_keeps_panel_over_game(scene, monkeypatch):
     fg = [GAME]
     cfg = _typing_scene(scene, monkeypatch, fg)
     hot = []
-    monkeypatch.setattr(scene.ov.hotkey, "sync", lambda key, active: hot.append(active))
+    monkeypatch.setattr(scene.ov.hotkey, "sync", lambda key, active, target=0: hot.append(active))
     scene.ov._tick()
     assert scene.p.isVisible() and scene.p.expanded and scene.ov.badges.isVisible()
     scene.p._start_typing()  # 从游戏点进了搜索框

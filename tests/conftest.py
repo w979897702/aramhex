@@ -114,7 +114,6 @@ class FakeOfficial:
 
     def __init__(self):
         self.files, self.calls, self.down, self.log_status = {}, [], False, 204
-        self.rank_calls, self.rank_result = [], (200, {})
 
     def sites(self):
         return [SITE, BACKUP_SITE]
@@ -141,12 +140,6 @@ class FakeOfficial:
             return 416, b"", {"Content-Range": f"bytes */{len(data)}"}
         part = data[first:last + 1]
         return 206, part, {"Content-Range": f"bytes {first}-{first + len(part) - 1}/{len(data)}"}
-
-    def rank(self, riot_id, sites, timeout):
-        self.rank_calls.append((riot_id, list(sites)))
-        if isinstance(self.rank_result, Exception):
-            raise self.rank_result
-        return self.rank_result
 
 
 @pytest.fixture(autouse=True)
@@ -189,3 +182,18 @@ def render_in_game(layer, image, game_left: int = 0, game_top: int = 0) -> None:
     from PySide6.QtCore import QPoint
     r = image.devicePixelRatio() or 1
     layer.render(image, QPoint(round((layer.origin.x() - game_left) / r), round((layer.origin.y() - game_top) / r)))
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    """假的开机自启注册表：fail=True 时写不进去。"""
+    from lolhex.ui import autostart
+    reg = {"on": False, "fail": False}
+
+    def set_enabled(on):
+        if reg["fail"]:
+            raise PermissionError("拒绝访问")
+        reg["on"] = on
+    monkeypatch.setattr(autostart, "is_enabled", lambda: reg["on"])
+    monkeypatch.setattr(autostart, "set_enabled", set_enabled)
+    return reg

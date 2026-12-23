@@ -1,4 +1,4 @@
-"""程序更新：查 GitHub Releases 有没有新版本；用户点了才下载安装，从不自己装。
+"""程序更新：查 GitHub Releases，可后台下载，确认后才安装。
 
     GET https://api.github.com/repos/<仓库>/releases/latest
       tag_name  版本（v1.2.3）
@@ -7,7 +7,7 @@
 
 安装包的 SHA-256 优先用 GitHub 给每个 asset 算的 digest（"sha256:..."），没有时读 SHA256SUMS.txt。
 下载后核对 SHA-256，不一致就删掉并报错。匿名接口每个 IP 每小时 60 次，启动、再次打开、每 30 分钟各查一次足够。
-便携版不能替换自己：有新版本时只打开下载页。
+便携版支持增量更新，需要全量更新时引导手动下载。
 
 查更新先问官网（云控配置的官网地址），不通再问 GitHub。1.1.7 起不再用 jsDelivr：
 默认镜像列表为空，check_mirror / probe_newer 只在显式传入镜像地址时使用（以后加备用地址时复用）。
@@ -26,6 +26,7 @@ from pathlib import Path
 import requests
 
 from . import GITHUB_REPO, RELEASES_PAGE, cloud, official
+from .config import normalize_update_mirror
 
 log = logging.getLogger(__name__)
 API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -189,29 +190,38 @@ def is_newer(latest: str, current: str) -> bool:
     return bool(version_key(latest)) and version_key(latest) > version_key(current)
 
 
-def _sha_from_sums(assets: list[dict], name: str, timeout: float) -> str | None:
+def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: str = "") -> str | None:
     sums = next((a for a in assets if a.get("name") == SUMS), None)
     if not sums:
         return None
-    r = requests.get(sums["browser_download_url"], headers=cloud.headers(), timeout=timeout)
-    r.raise_for_status()
-    for line in r.text.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
-            return parts[0].lower()
+    mirror = normalize_update_mirror(mirror)
+    # 和增量清单一样，校验值优先从 GitHub 直连获取。
+    for prefix in (["", mirror] if mirror else [""]):
+        try:
+            r = requests.get(prefix + sums["browser_download_url"], headers=cloud.headers(), timeout=timeout)
+            r.raise_for_status()
+            for line in r.text.splitlines():
+                parts = line.strip().split()
+                if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+                    return parts[0].lower()
+        except requests.RequestException:
+            if prefix or not mirror:
+                raise
     return None
 
 
 def check(current: str, timeout: float = 8, strict: bool = False, api: str = API,
-          mirrors=VERSION_MIRRORS, probe_hosts=PROBE_HOSTS, site: str | None = SITE_LATEST) -> dict | None:
+          mirrors=VERSION_MIRRORS, probe_hosts=PROBE_HOSTS, site: str | None = SITE_LATEST,
+          mirror: str = "") -> dict | None:
     """有新版本返回它的信息，没有或查不到返回 None。先问官网，不通再问 GitHub（传入镜像时最后问镜像）。
     strict=True（用户手动点"检查更新"）时查不到就抛异常，好告诉用户是没新版本还是没连上。
     site 用默认值时按云控的官网地址顺序问（换了新官网先问新的，内置的最后）。
-    没有官方模块（自己打的包）不查；官方包的模块坏了照常查 GitHub，好让它更新回来。"""
+    公开源码运行时跳过，打包版无需官方模块也能查 GitHub。"""
     if not official.updatable():
         if strict:
-            raise NotOfficial("这不是官方安装包，不会自动更新")
+            raise NotOfficial("源码运行时不会自动更新")
         return None
+    mirror = normalize_update_mirror(mirror)
     for url in (official.urls("latest", cloud.sites()) if site == SITE_LATEST else [site] if site else []):
         try:
             return check_site(current, min(timeout, 6), url)
@@ -231,11 +241,27 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         if not setup:
             raise ValueError("这个版本没有安装包")
         digest = str(setup.get("digest") or "")
-        sha = digest[7:].lower() if digest.startswith("sha256:") else _sha_from_sums(assets, setup["name"], timeout)
+        sha = (digest[7:].lower() if digest.startswith("sha256:")
+               else _sha_from_sums(assets, setup["name"], timeout, mirror))
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
             raise ValueError("这个版本的安装包没有 SHA-256，不能安全下载")
     except requests.RequestException as e:  # 连不上 GitHub（或被限流）：换镜像查版本号
         log.info("GitHub 查更新失败，改查镜像：%s", e)
+        if mirror:
+            try:
+                url = f"{mirror}https://raw.githubusercontent.com/{GITHUB_REPO}/updates/manifest.json"
+                r = requests.get(url, headers=cloud.headers(), timeout=timeout)
+                r.raise_for_status()
+                manifest = r.json()
+                version = manifest.get("version") if isinstance(manifest, dict) else None
+                if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+                    raise ValueError("镜像清单版本号无效")
+                if not is_newer(version, current):
+                    return None
+                return {"version": version, "file": None, "sha256": None, "size": None, "url": None,
+                        "notes": "", "page": RELEASES_PAGE, "mirror": True}
+            except (requests.RequestException, ValueError) as err:
+                log.info("加速站查不到版本：%s", err)
         try:
             return check_mirror(current, timeout, mirrors, probe_hosts)
         except (requests.RequestException, ValueError) as e2:
@@ -254,9 +280,19 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
 
 
 def download(info: dict, progress=None, folder: Path | None = None, slow_bps: float = SLOW_BPS,
-             slow_after_s: float = SLOW_AFTER_S) -> Path:
+             slow_after_s: float = SLOW_AFTER_S, mirror: str = "") -> Path:
     """下载安装包，核对 SHA-256 后再替换目标文件。progress(已下载字节, 总字节)。
     下了 slow_after_s 秒平均速度还低于 slow_bps 就停下，抛 SlowDownload（国内连 GitHub 常见）。"""
+    mirror = normalize_update_mirror(mirror)
+    if mirror:
+        try:
+            return _download_once(info, mirror + info["url"], progress, folder, slow_bps, slow_after_s)
+        except (requests.RequestException, SlowDownload, ValueError) as exc:
+            log.info("加速站下载安装包失败，改为直连：%s", exc)
+    return _download_once(info, info["url"], progress, folder, slow_bps, slow_after_s)
+
+
+def _download_once(info, url, progress, folder, slow_bps, slow_after_s) -> Path:
     import time
     folder = Path(folder or Path(tempfile.gettempdir()) / "aramhex-update")
     folder.mkdir(parents=True, exist_ok=True)
@@ -266,7 +302,7 @@ def download(info: dict, progress=None, folder: Path | None = None, slow_bps: fl
     start = time.monotonic()
     staged = None
     try:
-        with cloud.get_update(info["url"], stream=True, timeout=(15, 30)) as r:
+        with cloud.get_update(url, stream=True, timeout=(15, 30)) as r:
             r.raise_for_status()
             total = int(r.headers.get("Content-Length") or info.get("size") or 0)
             with tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as f:

@@ -1,10 +1,11 @@
-"""游戏前台时注册一个 Windows 快捷键；不安装键盘钩子，不轮询按键。"""
+"""组合键由系统注册。单按 Alt 仅在游戏前台轮询，不拦截或模拟按键。"""
 
 from __future__ import annotations
 
 import ctypes
 import logging
 import sys
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -130,6 +131,76 @@ class _NativeHotkey(QAbstractNativeEventFilter):
         self.app.removeNativeEventFilter(self)
 
 
+class AltRelease:
+    """一次按下期间只要出现过其他按键或前台变化，本次抬起就不触发。"""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.down = self.dirty = False
+        self.armed = False
+        self.pressed_at = None
+
+    def sample(self, down, other=False, active=True):
+        if not active:
+            self.reset()
+            return False
+        now = time.monotonic()
+        if self.down and now - self.pressed_at > 1.2:
+            self.dirty = True
+        if down:
+            if not self.down:
+                self.pressed_at = now
+            self.dirty |= other or not self.armed
+            self.down = True
+            return False
+        fire = self.down and not self.dirty and not other
+        self.down = self.dirty = False
+        self.armed = True
+        return fire
+
+
+class AltMonitor(QObject):
+    """只读键状态。首次按下清除历史变化，后续同时检查当前按下和两次采样间的短按。"""
+    def __init__(self, parent, api):
+        super().__init__(parent)
+        self.api = api
+        self.target = 0
+        self.api.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+        self.api.GetAsyncKeyState.restype = ctypes.c_short
+        self.api.GetForegroundWindow.restype = wintypes.HWND
+        self.detector = AltRelease()
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.timeout.connect(self.poll)
+
+    def start(self, target=0):
+        self.stop()
+        self.target = target or self.api.GetForegroundWindow()
+        self.poll()
+        self.timer.start()
+
+    def stop(self):
+        self.timer.stop()
+        self.detector.reset()
+
+    def poll(self):
+        if not self.target or self.target != self.api.GetForegroundWindow():
+            self.detector.reset()
+            return
+        state = self.api.GetAsyncKeyState
+        alt = bool(state(0x12) & 0x8000)
+        other = False
+        if alt or self.detector.down:
+            mask = 0x8001 if self.detector.down else 0x8000
+            for key in range(1, 255):
+                if key not in (0x12, 0xA4, 0xA5):
+                    other |= bool(state(key) & mask)
+        if self.detector.sample(alt, other):
+            self.parent().activated.emit()
+
+
 class GameHotkey(QObject):
     """注册随游戏前后台和浮窗总开关变化；注册失败不反复抢占组合键。"""
 
@@ -142,11 +213,13 @@ class GameHotkey(QObject):
         self._requested = None
         self._last_error = ""
         self.backend = None
+        self.monitor = None
         app = QGuiApplication.instance()
         # 离屏绘制 / 单元测试不能在开发机桌面注册全局按键。
         if sys.platform == "win32" and app and app.platformName() == "windows":
             try:
                 self.backend = _NativeHotkey(app, self.activated.emit)
+                self.monitor = AltMonitor(self, self.backend.api)
                 app.aboutToQuit.connect(self.close)
             except (OSError, AttributeError):
                 log.exception("初始化浮窗快捷键失败")
@@ -163,8 +236,8 @@ class GameHotkey(QObject):
             return str(exc)
         return self.backend.probe(shortcut) if self.backend and shortcut else ""
 
-    def sync(self, text: str, active: bool) -> None:
-        request = (text, active)
+    def sync(self, text: str, active: bool, target=0) -> None:
+        request = (text, active, target if active else 0)
         if request == self._requested:
             return
         if self._requested is None or text != self._requested[0]:
@@ -172,6 +245,13 @@ class GameHotkey(QObject):
         self._requested = request
         if self.backend:
             self.backend.release()
+        if self.monitor:
+            self.monitor.stop()
+        if text == "Alt":
+            if active and self.monitor:
+                self.monitor.start(target)
+            self._status("单按 Alt 松开时切换详情，组合操作不触发。")
+            return
         try:
             shortcut = parse_shortcut(text)
         except ValueError as exc:
@@ -191,6 +271,8 @@ class GameHotkey(QObject):
                 log.warning("浮窗快捷键 %s：%s", shortcut.text, error)
 
     def close(self) -> None:
+        if self.monitor:
+            self.monitor.stop()
         if self.backend:
             self.backend.close()
             self.backend = None

@@ -1,4 +1,4 @@
-"""助手常驻托盘好几天：每次查分、查更新的线程对象跑完要删掉，选人缓存不能随窗口尺寸无限变多。"""
+"""助手常驻托盘好几天：每次查更新的线程对象跑完要删掉，选人缓存不能随窗口尺寸无限变多。"""
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,23 +14,20 @@ def _settle(workers):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def test_rank_and_update_workers_are_deleted_after_finishing(store, tmp_path, monkeypatch):
+def test_update_workers_are_deleted_after_finishing(store, tmp_path, monkeypatch):
     from lolhex.config import Settings
     from lolhex.engine import Engine
     from lolhex.ui import mainwindow
 
-    monkeypatch.setattr(mainwindow.RankWorker, "run", lambda self: None)
     monkeypatch.setattr(mainwindow.UpdateWorker, "run", lambda self: None)
     QApplication.instance() or QApplication([])
     engine = Engine(Settings(), home=tmp_path, store=store)
     window = mainwindow.MainWindow(engine, SimpleNamespace(set_visible=lambda *args: None))
     try:
         for _ in range(5):
-            window._query_rank(silent=True)
-            rank_worker = window._rank_worker
             window.check_update()
-            _settle([rank_worker, window._worker])
-        assert window._rank_worker is None and window._worker is None
+            _settle([window._worker])
+        assert window._worker is None
         assert window.findChildren(QThread) == []
     finally:
         window.deleteLater()

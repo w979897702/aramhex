@@ -10,7 +10,7 @@ import requests
 
 import lolhex
 from conftest import make_dataset
-from lolhex import HOMEPAGE, RELEASES_PAGE, cloud, logupload, official, patch, rank, update
+from lolhex import HOMEPAGE, RELEASES_PAGE, cloud, logupload, official, patch, update
 from lolhex.config import Settings
 from lolhex.data import public
 from lolhex.data.public import RAW_BASE, PublicStore
@@ -49,8 +49,6 @@ def test_source_run_only_talks_to_github(tmp_path, outbound):
     s = Settings.load(tmp_path / "config.json")
     s.install_id = "0123456789abcdef"
     assert logupload.maybe_upload(s, {"logs": {"request": [s.install_id]}}) == []
-    with pytest.raises(rank.RankError, match="不是官方安装包"):
-        rank.lookup("a#1")
     assert update.check("1.0.0") is None and update.download_page() == RELEASES_PAGE
     with pytest.raises(update.NotOfficial):
         update.check("1.0.0", strict=True)
@@ -147,9 +145,8 @@ def test_resource_errors_are_ordinary_request_errors(monkeypatch, fake_official)
         with pytest.raises(requests.RequestException):
             official.resource("data", "x", [])
     monkeypatch.setattr(official, "_impl", None)
-    for call in (lambda: official.resource("data", "x", []), lambda: official.rank("a#1", [], 5)):
-        with pytest.raises(requests.ConnectionError):
-            call()
+    with pytest.raises(requests.ConnectionError):
+        official.resource("data", "x", [])
     assert official.sources("data") == []
 
 
@@ -161,11 +158,9 @@ def test_no_credential_ever_reaches_plain_requests(fake_official):
 
 
 @pytest.mark.source
-def test_broken_official_package_says_reinstall_but_still_updates(monkeypatch):
+def test_broken_official_package_still_updates(monkeypatch):
     monkeypatch.setattr(official, "expected", lambda: True)
     assert official.broken() and official.updatable()
-    with pytest.raises(rank.RankError, match="没装完整"):
-        rank.lookup("a#1")
     assert patch.sources_for("1.3.1")[0].startswith("https://raw.githubusercontent.com/")
 
 

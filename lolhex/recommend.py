@@ -180,6 +180,38 @@ def _cards(slots) -> str:
     return "四张" if len(slots) == 4 else "三张"
 
 
+def decorate_destiny(evaluation, active, first_legendary, styles=None):
+    """仅改界面快照中命运之武器的提示，统计得分及引擎缓存保持原样。"""
+    from .item_rules import base_item
+    mapping = {"ap": "AP", "ad": "AD", "crit": "AD", "lethality": "AD",
+               "fighter": "AD", "tank": "坦克", "support": "辅助"}
+    group = mapping.get((active or "").lower(), active)
+    if styles:
+        name = styles.select(active).name
+        for key, value in (("法术", "AP"), ("法师", "AP"), ("暴击", "AD"), ("穿甲", "AD"),
+                           ("物理", "AD"), ("战士", "AD"), ("坦克", "坦克"), ("辅助", "辅助")):
+            if key in name:
+                group = value
+                break
+    for card in (evaluation or {}).get("slots", ()):
+        if str(card.get("augment_id")) != WEAPON_OF_DESTINY:
+            continue
+        hint = card.get("item_hint")
+        if not hint:
+            continue
+        rows = hint.get("items")
+        if not rows:
+            continue
+        for row in rows:
+            style = row.get("style_key") or row.get("style")
+            if style and style != "不拆" and style == group:
+                row["preferred"] = True
+        rows.sort(key=lambda row: not row.get("preferred"))
+        if first_legendary:
+            hit = any(base_item(int(r["item"])) == base_item(first_legendary) for r in rows)
+            hint["inventory_note"] = "已出首件命中" if hit else "已有其他传说装（不触发命运之武器首件）"
+
+
 def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) -> dict:
     # 重算也会由界面点击触发；网络更新交给 Engine 的后台预取。
     hero = store.hero(hero_id, allow_network=False) if hero_id else None

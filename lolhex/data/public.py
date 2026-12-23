@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 # 1.1.1 起只分三档（数据里 high、top 早就合成了「前 5%」，bands/top 和 bands/high 内容相同）
 BANDS = {"casual": "娱乐", "mid": "中分", "high": "前 5%"}
-BAND_ALIASES = {"top": "high"}  # 老设置文件、查分服务里的 top 当 high
+BAND_ALIASES = {"top": "high"}  # 老设置文件里的 top 当 high
 
 
 def norm_band(band):
@@ -429,6 +429,8 @@ class PublicStore(DataStore):
                  tag_hosts=None, tag_fmt: str = DATA_TAG_FMT, event_source=None, managed_official: bool = False):
         super().__init__(root, refresh_hours, managed=managed_official)
         self.bundled = Path(bundled or BUNDLED_DIR)
+        from .playstyles import PlaystyleCache
+        self.playstyles = PlaystyleCache(self.root / "playstyles")
         self.downloaded = self.root / "public"
         self.event_dir = self.root / "public-event"  # 活动规则的数据（首次必棱彩等）
         self.event: dict | None = None               # 正在进行的活动 {mode, label}（云控）
@@ -975,6 +977,8 @@ class PublicStore(DataStore):
                          "delta": delta,
                          "pick": min(g / denominator, 1.0) if denominator and g else None,
                          "low_sample": x.get("low_sample") is True})
+            if by_style and style and style != "不拆":
+                rows[-1]["style_key"] = style
             if show_style:
                 rows[-1]["style"] = style
             if by_style and style:

@@ -127,6 +127,12 @@ def test_middle_reroll_and_best_change_leave_right_badge_untouched(layer, monkey
     assert not dirty.intersects(right)
     lay.update_from(copy.deepcopy(changed), game)
     assert len(updates) == 2
+    changed["offer"]["boxes"][1] = (814, 420, 1124, 470)
+    lay.update_from(changed, game)
+    assert len(updates) == 3
+    dirty, = updates[-1]
+    assert dirty.intersects(lay._painted[1][1][1])
+    assert not dirty.intersects(left) and not dirty.intersects(right)
 
 
 def test_dirty_region_clears_old_equipment_hint_when_removed(layer, monkeypatch):

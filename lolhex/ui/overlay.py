@@ -1,8 +1,6 @@
 """游戏内悬浮层（PySide6）。
 
-- 小按钮：常驻游戏窗口右上角，点一下展开/收起详情（英雄、推荐出装、加点、识别状态）。
-  点完按钮、候选或链接后把焦点还给游戏，免得空格等按键落在浮窗上；展开后鼠标离开
-  AUTO_HIDE_SECONDS 秒自动收起（正在搜索框里打字时不收；进游戏没认出英雄自动展开的，选好英雄前不收）。
+- 详情可拖动并随游戏窗口缩放。第一次选卡结束后暂留 25 秒，手动展开时保留到玩家收起。
 - 卡片标签：识别到三选一时，在每张卡的标题下方显示「首选 / 可选 / 可考虑刷新」与依据。
   标签层对鼠标完全透明，不挡游戏点击；浮窗可以正常截图和录屏。
   只在用于识别的截图里涂掉助手绘制的区域，避免识别到自己的文字。
@@ -26,7 +24,11 @@ from ..config import OVERLAY_BGS
 from ..recommend import NODATA_NOTE
 from ..vision import window as win
 from .. import patch
-from . import buildview, single_instance
+from . import single_instance
+from .build_widget import BuildWidget
+from .overlay_visibility import (AUTO_HIDE_SECONDS, FIRST_OFFER_HIDE_SECONDS, PIN_MAX_SECONDS,
+                                 OverlayVisibilityController, absolute_position, relative_position,
+                                 safe_rect, card_band)
 from .autoshot import AutoShot
 
 from .data_status import data_status_html
@@ -44,18 +46,12 @@ VERDICT = {"best": ("首选", QColor(95, 211, 141)), "ok": ("可选", QColor(98,
 READING_S = 2.0
 
 
-AUTO_HIDE_SECONDS = 5
 BUTTON_REVEAL_SECONDS = 1.5
 # 1.1.7：游戏内按钮由 40 放大到 48（逻辑像素）；按需模式的感应范围在按钮外再留 24（原 8），更容易找到
 GAME_BUTTON = 48
 REVEAL_PAD = 24
 # 1.3.1：客户端被别的程序盖住多久才藏浮窗（提示框、右键菜单一闪而过时不跟着闪）
 COVER_HIDE_DELAY_S = 0.5
-# 1.1.7：对局里第一次海克斯选择结束之前，按钮一直显示，让玩家知道它在哪；选完 FIRST_OFFER_HIDE_SECONDS 秒后
-# 按钮连同详情直接隐藏，之后鼠标移到原位置附近再出现。没认出英雄时详情一直开着提示手动选，不受这条影响。
-# 中途才打开助手、等不到第一次选择时，进对局 PIN_MAX_SECONDS 秒后也不再固定显示（读条也算在对局里）。
-FIRST_OFFER_HIDE_SECONDS = 0.5
-PIN_MAX_SECONDS = 300
 
 
 def _dpr() -> float:
@@ -111,6 +107,8 @@ HINT_TITLE = "首件传说装备"
 
 def hint_title(hint) -> str:
     """命运之武器提示的标题；选了分段时带上用的是哪档（「前 5%」或「全体」）。"""
+    if hint.get("inventory_note"):
+        return "已出首件命中" if hint["inventory_note"] == "已出首件命中" else "已有其他传说装 · 不触发首件"
     band = hint.get("band_label")
     return f"{HINT_TITLE} · {band}" if band else HINT_TITLE
 
@@ -246,7 +244,8 @@ class BadgeLayer(_Layer):
             return
         self._place(self.band(rect, offer.get("boxes")), hwnd, target_h=rect.height)
         # 内容不变时不重画；单列刷新只更新显示变化的标签，避免另外两张一起闪。
-        geometry = (offer.get("boxes"), offer.get("padded"), self.origin.x(), self.origin.y(),
+        # 单列的框或补边变化已反映在该列的绘制区域里，不使整层失效。
+        geometry = (self.origin.x(), self.origin.y(),
                     self.target_h, round(self._scale(), 3), self.size())
         cards = {}
         factor = _unit(self.target_h) / self._scale()
@@ -399,6 +398,8 @@ class BadgeLayer(_Layer):
 
     @staticmethod
     def _item_hint_label(row):
+        if row.get("preferred"):
+            return "★ " + row["name"]
         style = row.get("style")
         return f"{style} · {row['name']}" if style and style != "不拆" else row["name"]
 
@@ -555,6 +556,8 @@ class ChampSelectLayer(_Layer):
         ox, oy = self.origin.x(), self.origin.y()
         for kind in ("cards", "bench", "team"):
             for s in cs.get(kind) or []:
+                if not s.get("box"):
+                    continue  # 本机接口只提供英雄，头像坐标等待截图确认。
                 x0, y0, x1, y1 = ((s["box"][0] - ox) / dpr, (s["box"][1] - oy) / dpr,
                                   (s["box"][2] - ox) / dpr, (s["box"][3] - oy) / dpr)
                 pw = x1 - x0
@@ -648,8 +651,8 @@ class ControlPanel(QWidget):
 
     # 详情的背景（详情里的「背景」按钮，1.2.0）。Qt 把 8 位颜色读成 #AARRGGBB：1.1.9 起写的
     # #101318ee 实际是透明度 0x10（约 6%）的蓝色，详情几乎是透明的，玩家说看不清字。「透明」保持这个样子（1.1.9），
-    # 半透明约 70%，不透明 100%，颜色都是本来想要的 #101318
-    PANEL_BG = {"standard": "#101318ee", "dark": "#b3101318", "solid": "#ff101318"}
+    # 半透明采用高对比深色，显式选择透明的老用户保留原档。
+    PANEL_BG = {"standard": "#101318ee", "dark": "#e812161e", "solid": "#ff101318"}
     bg_picked = Signal(str)  # 详情里点了「背景」按钮：要换成的那档，主界面存设置、生效
     STYLE_BODY = ("QWidget#body{background:%s;border:1px solid #2c3240;border-radius:8px}"
                   "QLabel{color:#e6e8ee;font:12px 'Microsoft YaHei UI'}"
@@ -672,16 +675,14 @@ class ControlPanel(QWidget):
         self.target_hwnd = 0      # 游戏窗口（进游戏后）或客户端窗口，点完浮窗把焦点还给它
         self._typing_on = False   # 1.1.9：点进了搜索框、详情窗口真拿到了前台；选好、Esc、收起、玩家点回别处时结束
         self._typing_from = 0     # 1.2.0：点进搜索框之前在前台的窗口（从游戏点进来的才按游戏在前台画）
-        self._away_since = None   # 展开后鼠标离开浮窗的时刻
+        self.visibility = OverlayVisibilityController()
+        self._game_rect = self._band = self._drag = None
+        self._dragged = False
         self._hovered = False     # 这次展开后鼠标是否进过浮窗
         self._auto_opened = False
         self._auto_opened_for = None
         self._missing_hero_notified = False
         self._hold_for_hero = False  # 进游戏没认出英雄自动展开的：选好英雄或玩家手动收起前不自动收
-        self._offer_seen = False       # 这局出现过海克斯选择
-        self._ingame_since = None      # 这局进对局的时刻：从这时起按钮固定显示
-        self._unpin_at = None          # 第一次选择结束后，到这个时刻隐藏按钮
-        self._pin_over = False         # 这局按钮固定显示已结束
         self._reveal_until = 0.0
         self._reveal_target = None
         self._names = {}
@@ -692,7 +693,7 @@ class ControlPanel(QWidget):
         self.btn = QPushButton()
         self.btn.setIcon(app_icon())
         self.btn.setIconSize(QSize(30, 30))
-        self.btn.setToolTip("海克斯大乱斗助手：点击展开/收起")
+        self.btn.setToolTip("点击展开或收起，按住拖动可调整局内位置")
         self.btn.setFixedSize(40, 40)
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setStyleSheet(self.BTN_STYLE % 20)
@@ -717,6 +718,9 @@ class ControlPanel(QWidget):
         self.hero_label = QLabel()
         self.hero_label.setTextFormat(Qt.RichText)
         self.hero_label.setWordWrap(True)
+        self.hero_label.setCursor(Qt.SizeAllCursor)
+        self.hero_label.installEventFilter(self)
+        self.btn.installEventFilter(self)
         self.cands = QHBoxLayout()
         self.cands.setSpacing(4)
         self.search = QLineEdit()
@@ -743,6 +747,10 @@ class ControlPanel(QWidget):
         bl.addLayout(self.cands)
         bl.addLayout(search_row)
         bl.addWidget(self.search_feedback)
+        self.build_widget = BuildWidget(engine, compact=True)
+        self.build_widget.style_changed.connect(self._place_body)
+        self.build_widget.style_changed.connect(self.give_back_focus)
+        bl.addWidget(self.build_widget, 1)
         bl.addWidget(self.info)
         # 详情的背景：点一下换下一档，只有这里能换（云控 features.overlay_bg 关了不显示）
         self.bg_btn = QPushButton()
@@ -815,6 +823,7 @@ class ControlPanel(QWidget):
 
     def hideEvent(self, e):
         self._typing_on = False
+        self._drag = None
         self.body_win.hide()
         win.set_drawn("ControlPanel", [])
         super().hideEvent(e)
@@ -851,14 +860,27 @@ class ControlPanel(QWidget):
                 self._no_activate()
                 self._publish()
             return
-        bw.adjustSize()
         k = self.devicePixelRatioF() or 1.0
+        if self._game_rect:
+            max_height = max(110, min(305, int(self._game_rect.height / k) - 335))
+            self.build_widget.fit_height(max_height)
+            self.body.layout().activate()
+            bw.layout().activate()
+            available = max(1, int(self._game_rect.height / k))
+            if bw.maximumHeight() != available:
+                bw.setMaximumHeight(available)
+        elif bw.maximumHeight() < 16777215:
+            bw.setMaximumHeight(16777215)
+        bw.adjustSize()
         icon = win.window_rect(int(self.winId())) if win.IS_WINDOWS else None
         if icon:
             hb = int(bw.winId())
             w, h = round(bw.width() * k), round(bw.height() * k)
-            x = icon.left + icon.width - w if self.corner == "top-right" else icon.left
-            target = win.Rect(x, icon.top + icon.height + round(4 * k), w, h)
+            target = self._body_position(icon, w, h, k)
+            if target is None:
+                bw.hide()
+                self._publish()
+                return
             if win.window_rect(hb) != target:
                 win.set_window_rect(hb, target)  # 还没显示时先摆好再显示，不会在别处闪一下
             if not bw.isVisible():
@@ -869,19 +891,37 @@ class ControlPanel(QWidget):
                     log.debug("浮窗详情：显示后位置 %s，应为 %s", _rect_text(win.window_rect(hb)), _rect_text(target))
                     win.set_window_rect(hb, target)
         else:
-            x = self.x() + self.width() - bw.width() if self.corner == "top-right" else self.x()
-            bw.move(x, self.y() + self.height() + 4)
-            bw.show()
+            icon = win.Rect(self.x(), self.y(), self.width(), self.height())
+            target = self._body_position(icon, bw.width(), bw.height(), 1.)
+            if target is None:
+                bw.hide()
+            else:
+                bw.move(target.left, target.top)
+                bw.show()
         self._publish()
 
-    def toggle(self):
+    def _body_position(self, icon, w, h, scale):
+        bounds = self._game_rect
+        x = icon.right - w if self.corner == "top-right" else icon.left
+        y = icon.bottom + round(4 * scale)
+        if not bounds:
+            return win.Rect(x, y, w, h)
+        if y + h > bounds.bottom and icon.top - h - 4 >= bounds.top:
+            y = icon.top - h - round(4 * scale)
+        elif y + h > bounds.bottom:
+            x = icon.left - w - 4 if icon.left - w - 4 >= bounds.left else icon.right + 4
+        return safe_rect(bounds, win.Rect(x, y, w, h), self._band)
+
+    def toggle(self, *, manual=False):
         self.expanded = not self.expanded
+        if manual and getattr(self.engine.settings, "overlay_hold_manual", False):
+            self.visibility.user_toggle(self.expanded)
         self._away_since, self._hovered, self._auto_opened, self._hold_for_hero = None, False, False, False
         log.debug("浮窗%s", "展开" if self.expanded else "收起")
         self._place_body()
 
     def _click_toggle(self):
-        self.toggle()
+        self.toggle(manual=True)
         self.give_back_focus()
 
     def give_back_focus(self):
@@ -897,6 +937,10 @@ class ControlPanel(QWidget):
         QTimer.singleShot(0, back)
 
     def eventFilter(self, obj, ev):
+        if self._game_rect and (obj is self.btn or obj is self.hero_label) and ev.type() in (
+                QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease):
+            if self._drag_event(obj, ev):
+                return True
         if obj is self.body_win and ev.type() == QEvent.WindowDeactivate and self._typing_on:
             QTimer.singleShot(0, self._sync_no_activate)  # 等 Windows 换完前台再看是不是点到别处了
         if obj is self.search and ev.type() == QEvent.MouseButtonPress:
@@ -907,29 +951,50 @@ class ControlPanel(QWidget):
             return True
         return super().eventFilter(obj, ev)
 
+    def _drag_event(self, obj, ev):
+        k = self.devicePixelRatioF() or 1.
+        x, y = win.cursor_pos() if win.IS_WINDOWS else ev.globalPosition().toPoint().toTuple()
+        size = round(self.btn.width() * k)
+        if ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            left, top = self._game_position(self._game_rect, size, k)
+            self._drag, self._dragged = (x, y, left, top), False
+        elif self._drag and ev.type() == QEvent.MouseMove and ev.buttons() & Qt.LeftButton:
+            sx, sy, left, top = self._drag
+            if self._dragged or abs(x-sx) + abs(y-sy) >= QApplication.startDragDistance() * k:
+                self._dragged = True
+                self.btn.setDown(False)
+                self.engine.settings.overlay_position = relative_position(
+                    self._game_rect, left+x-sx, top+y-sy, size)
+                self.place(self._game_rect)
+                return True
+        elif self._drag and ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+            self._drag = None
+            if self._dragged:
+                self.give_back_focus()
+                self.engine.settings.mark_user("overlay_position")
+                self.engine.settings.save()
+                return True
+        return False
+
     def _typing(self) -> bool:
         return self._typing_on and self.search.hasFocus()
 
-    def auto_hide(self, phase, in_champ_select: bool = True) -> None:
-        """展开后鼠标离开一段时间就收起。选英雄阶段自动展开的不收（进了游戏才开始计时）。"""
+    # 旧的调用方仍可读写计时状态，实际决策由同一个控制器完成。
+    _away_since = property(lambda s: s.visibility.away_since, lambda s, v: setattr(s.visibility, "away_since", v))
+    _ingame_since = property(lambda s: s.visibility.started, lambda s, v: setattr(s.visibility, "started", v))
+    _pin_over = property(lambda s: s.visibility.finished, lambda s, v: setattr(s.visibility, "finished", v))
+
+    def _busy(self):
+        pos = QCursor.pos()
+        return (self._typing() or self._hold_for_hero or self._drag is not None
+                or self.frameGeometry().contains(pos)
+                or (self.body_win.isVisible() and self.body_win.frameGeometry().contains(pos)))
+
+    def auto_hide(self, phase, in_champ_select: bool = True):
         if not self.expanded or not self.isVisible():
             return
-        pos = QCursor.pos()
-        if self.frameGeometry().contains(pos) or (self.body_win.isVisible() and self.body_win.frameGeometry().contains(pos)):
-            self._hovered, self._away_since = True, None
-            return
-        # 选英雄阶段自动展开的：一直开着，换英雄时内容跟着换；只有手动点图标收起，进游戏后再按时收起
-        # 选英雄阶段秒退回大厅（还是 client 但不在选英雄界面）：照常计时收起，不一直盖在客户端右上角
-        # 进游戏没认出英雄自动展开的：一直开着提示手动选，直到选好英雄（update_from 里清掉）或玩家点图标收起。
-        # 以前 5 秒就收起，那时多半还在读条，玩家看不到；1.1.2 日志里约 3% 的局整局按全英雄数据推荐
-        if self._typing() or (self._auto_opened and phase == "client" and in_champ_select) or self._hold_for_hero:
-            self._away_since = None
-            return
-        now = time.monotonic()
-        if self._away_since is None:
-            self._away_since = now
-        elif now - self._away_since >= AUTO_HIDE_SECONDS:
-            log.debug("浮窗：鼠标离开 %d 秒，自动收起（%s）", AUTO_HIDE_SECONDS, phase)
+        protected = self._busy() or (self._auto_opened and phase == "client" and in_champ_select)
+        if self.visibility.should_hide(time.monotonic(), protected=protected):
             self.toggle()
 
     def _ensure_completer(self):
@@ -989,9 +1054,17 @@ class ControlPanel(QWidget):
             self.btn.setIconSize(QSize(round(d * 0.75), round(d * 0.75)))
             self.btn.setStyleSheet(self.BTN_STYLE % (d // 2))
 
-    def _game_position(self, rect, width: int, scale: float) -> tuple[int, int]:
-        x = rect.right - width - round(12 * scale) if self.corner == "top-right" else rect.left + round(12 * scale)
-        return x, rect.top + round(90 * scale)
+    def _game_position(self, rect, width: int, scale: float, in_client=False) -> tuple[int, int]:
+        ratio = getattr(self.engine.settings, "overlay_position", [])
+        if ratio and not in_client:
+            x, y = absolute_position(rect, ratio, width)
+        else:
+            x = rect.right - width - round(12 * scale) if self.corner == "top-right" else rect.left + round(12 * scale)
+            y = rect.top + round(90 * scale)
+        if in_client:
+            return x, y
+        target = safe_rect(rect, win.Rect(x, y, width, width), self._band)
+        return (target.left, target.top) if target else (rect.left, rect.top)
 
     def button_needed(self, snap: dict, rect, foreground: bool) -> bool:
         """按需模式下的游戏按钮。只查鼠标位置，不用透明窗口占着热区。
@@ -1005,7 +1078,7 @@ class ControlPanel(QWidget):
             self._reveal_until = 0.0
         if not foreground:
             return False
-        if self.expanded or (snap.get("offer") and snap.get("evaluation")) or self.pinned():
+        if self._drag or self.expanded or (snap.get("offer") and snap.get("evaluation")) or self.pinned():
             return True
         k = self.devicePixelRatioF() or 1.0
         size, pad = round(GAME_BUTTON * k), round(REVEAL_PAD * k)
@@ -1027,12 +1100,15 @@ class ControlPanel(QWidget):
             return badge[0], badge[1]
         k = self.devicePixelRatioF() or 1.0
         size = round(GAME_BUTTON * k)
-        x, y = self._game_position(rect, size, k)
+        x, y = self._game_position(rect, size, k, in_client)
         return x + size // 2, y + size // 2
 
     def place(self, rect, in_client: bool = False) -> None:
         """rect：游戏或客户端窗口（物理像素）。在客户端（大厅、选英雄）且浮窗在右上角时，
         图标放在头像右边「在线」那一行、铃铛左边，大小跟着客户端窗口走；进游戏后和以前一样贴在右上角。"""
+        self._game_rect = None if in_client else rect
+        if in_client:
+            self._drag = None
         self._sync_no_activate()
         badge = client_badge(rect) if in_client and rect is not None and self.corner == "top-right" else None
         k = self.devicePixelRatioF() or 1.0
@@ -1047,7 +1123,7 @@ class ControlPanel(QWidget):
                     bw = round(self.btn.width() * k)
                     x, y = badge[0] + bw // 2 - cur.width, badge[1] - bw // 2
                 else:
-                    x, y = self._game_position(rect, cur.width, k)
+                    x, y = self._game_position(rect, cur.width, k, in_client)
                 key = (_rect_text(rect), in_client, x, y, cur.width, cur.height)
                 if key != getattr(self, "_place_logged", None):
                     self._place_logged = key
@@ -1062,6 +1138,11 @@ class ControlPanel(QWidget):
         if badge:
             bw = self.btn.width()
             self.move(_logical(badge[0]) + bw // 2 - self.width(), _logical(badge[1]) - bw // 2)
+            self._place_body()
+            return
+        if rect is not None and not in_client:
+            x, y = self._game_position(rect, round(self.width() * k), k)
+            self.move(_logical(x), _logical(y))
             self._place_body()
             return
         if rect is not None:
@@ -1089,40 +1170,7 @@ class ControlPanel(QWidget):
         self.cands.addStretch(1)
 
     def pinned(self) -> bool:
-        """对局开始到第一次海克斯选完（再过半秒）：按钮固定显示。"""
-        return self._ingame_since is not None and not self._pin_over
-
-    def _first_offer_pin(self, snap: dict) -> None:
-        """进对局后按钮固定显示；第一次海克斯选择结束半秒后，按钮连同详情直接隐藏。"""
-        if snap.get("phase") != "ingame":
-            self._offer_seen, self._ingame_since, self._unpin_at, self._pin_over = False, None, None, False
-            return
-        now = time.monotonic()
-        if self._ingame_since is None:
-            self._ingame_since = now
-        if self._pin_over:
-            return
-        if snap.get("offer") and snap.get("evaluation"):
-            self._offer_seen = True
-            return
-        if self._offer_seen and self._unpin_at is None:
-            self._unpin_at = now + FIRST_OFFER_HIDE_SECONDS
-        if self._unpin_at is not None:
-            if now < self._unpin_at:
-                return
-            why = "第一次海克斯选择结束"
-        elif now - self._ingame_since >= PIN_MAX_SECONDS:
-            why = f"进对局 {PIN_MAX_SECONDS} 秒还没等到海克斯选择"
-        else:
-            return
-        self._pin_over = True
-        # 详情开着也一起收起（按需模式下按钮跟着隐藏）；没认出英雄、正在搜英雄、鼠标在浮窗上时不收
-        pos = QCursor.pos()
-        on_panel = self.frameGeometry().contains(pos) or (
-            self.body_win.isVisible() and self.body_win.frameGeometry().contains(pos))
-        if self.expanded and not self._hold_for_hero and not self._typing() and not on_panel:
-            self.toggle()
-        log.info("%s，游戏按钮不再固定显示", why)
+        return self.visibility.pinned
 
     def update_from(self, snap: dict) -> None:
         # 选英雄阶段识别到新英雄时自动展开一次，方便看胜率、出装、加点
@@ -1139,7 +1187,19 @@ class ControlPanel(QWidget):
             self._hold_for_hero = False  # 选好了（手动或补认出）、对局结束：照常按时收起
         if not hid:
             self._auto_opened_for = None  # 英雄清掉了（新的一把）：下一把同一个英雄也再自动展开
-        self._first_offer_pin(snap)
+        offer = snap.get("offer") or {}
+        self._band = card_band(offer.get("boxes"))
+        settings = self.engine.settings
+        action = self.visibility.observe(
+            time.monotonic(), snap.get("phase") == "ingame", bool(offer and snap.get("evaluation")),
+            missing=self._hold_for_hero, expanded=self.expanded,
+            purchased_after_first=snap.get("purchased_after_first", False),
+            death_seq=snap.get("death_seq", 0), is_dead=snap.get("is_dead"),
+            shop_open=snap.get("shop_open", False),
+            death_auto_show=getattr(settings, "death_auto_show", True),
+            shop_auto_show=getattr(settings, "shop_auto_show", True))
+        if action is not None and action != self.expanded and (action or not self._busy()):
+            self.toggle()
         if hid and snap.get("phase") == "client" and self._auto_opened_for != hid:
             self._auto_opened_for = hid
             if not self.expanded:
@@ -1184,11 +1244,13 @@ class ControlPanel(QWidget):
             pk = recommend.pentakill_text(ev.get("pentakill")) if not waiting else ""
             if pk:
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
+        self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
+                                 snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
+                                 snap.get("live_connected", False))
         if d:
-            parts.extend(buildview.lines(d, self.engine.icons, show_win, size=22, compact=True))
-            sk = buildview.skills_line(d, show_win)
-            if sk:
-                parts.append(sk)
+            if d.get("playstyles") and d["playstyles"].source == "fallback":
+                band = escape(d.get("core_band") or "全体")
+                parts.append(f"<span style='color:#9baec3'>本地出装 · 核心三件 {band}</span>")
             top = [a for a in d.get("augments", []) if a.get("delta") is not None and a.get("sample") != "low"]
             top.sort(key=lambda a: -a["delta"])
             if top:
@@ -1220,6 +1282,8 @@ class ControlPanel(QWidget):
         if not on:
             return first
         hint = self.HIDE_HINT if self.corner == "top-right" else self.HIDE_HINT_LEFT
+        if getattr(self.engine.settings, "overlay_position", None):
+            hint = "鼠标移到按钮原位可唤出"
         return ("<table width='100%' cellspacing='0' cellpadding='0'><tr>"
                 f"<td style='vertical-align:middle'>{first}</td>"
                 f"<td align='right' style='vertical-align:middle;padding-left:6px'>"
@@ -1240,7 +1304,7 @@ class Overlay:
         self.apply_bg()
         self.hotkey = GameHotkey()
         self.hotkey.activated.connect(self._toggle_details)
-        self.hotkey.sync(engine.settings.overlay_hotkey, False)
+        self.hotkey.sync(self._shortcut(), False)
         self.autoshot = AutoShot(engine)  # 设置里开了自动截图时，三选一和选英雄时自动截整屏
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
@@ -1251,7 +1315,7 @@ class Overlay:
         if on:
             self._tick()
         else:
-            self.hotkey.sync(self.engine.settings.overlay_hotkey, False)
+            self.hotkey.sync(self._shortcut(), False)
             self.panel.hide()
             self.badges.hide()
             self.champ.hide()
@@ -1268,20 +1332,28 @@ class Overlay:
         log.info("详情背景 %s（云控开关 overlay_bg=%s）", level, "开" if on else "关")
         self.panel.set_bg(level, shown=on)
 
+    def _shortcut(self):
+        settings = self.engine.settings
+        mode = getattr(settings, "overlay_hotkey_mode", "legacy")
+        if mode == "alt":
+            return "Alt"
+        if mode == "custom" or (mode == "legacy" and cloud.feature("overlay_hotkey", False)):
+            return settings.overlay_hotkey
+        return ""
+
     def _toggle_details(self) -> None:
         """处理按键时重新核对前台，丢弃切出游戏前排队的消息。"""
         if not self.visible:
             return
         snap = self.engine.snapshot()
-        game = win.find_game_window()
-        target = game or win.find_client_window()
-        playing = snap.get("phase") == "ingame" if game else (
-            snap.get("phase") == "client" and bool(snap.get("champ_select")))
+        ingame = snap.get("phase") == "ingame"
+        target = win.find_game_window() if ingame else win.find_client_window()
+        playing = ingame or (snap.get("phase") == "client" and bool(snap.get("champ_select")))
         if (not playing or not target or not win.client_rect(target) or not win.is_foreground(target)
-                or self._panel_typing() or not cloud.feature("overlay_hotkey", False)):
-            self.hotkey.sync(self.engine.settings.overlay_hotkey, False)
+                or self._panel_typing() or not self._shortcut()):
+            self.hotkey.sync(self._shortcut(), False)
             return
-        self.panel.toggle()
+        self.panel.toggle(manual=True)
         self._tick()  # 按需模式下按钮可能完全隐藏：展开后立即摆放并显示详情。
 
     def _panel_typing(self) -> bool:
@@ -1292,7 +1364,7 @@ class Overlay:
     def _tick(self):
         crashlog.enforce_limit()
         if not getattr(self, "visible", True):
-            self.hotkey.sync(self.engine.settings.overlay_hotkey, False)
+            self.hotkey.sync(self._shortcut(), False)
             return
         snap = self.engine.snapshot()
         if snap.get("vision", {}).get("blank") and not getattr(self, "_blank_warned", False):
@@ -1306,7 +1378,8 @@ class Overlay:
             notify = getattr(self, "notify", None)
             if notify:
                 notify("识别反复出错，正在自动重试。如果一直认不出海克斯，请退出助手再打开。")
-        game = win.find_game_window()
+        # 退出对局时旧窗口可能还在，选人阶段始终跟随客户端。
+        game = None if snap.get("phase") == "client" else win.find_game_window()
         grect = win.client_rect(game) if game else None
         game_foreground = bool(grect and win.is_foreground(game))
         # 1.2.0：从游戏点进详情搜英雄时前台是详情窗口（或补全列表），游戏还在后面，按游戏在前台画、不藏浮窗。
@@ -1319,13 +1392,14 @@ class Overlay:
         self.badges.update_from(snap, grect if over_game else None, game)
         client = None if grect else win.find_client_window()
         crect = win.client_rect(client) if client else None
-        # 1.2.0 起不注册详情快捷键（不好按，只用鼠标唤出）；云控 features.overlay_hotkey=true 退回 1.1.9
+        # 失去前台或进入搜索框立即停用快捷键。
         typing = self._panel_typing()
-        hotkey_active = cloud.feature("overlay_hotkey", False) and not typing and (
+        hotkey_active = bool(self._shortcut()) and not typing and (
             (snap.get("phase") == "ingame" and game_foreground) or (
                 snap.get("phase") == "client" and bool(snap.get("champ_select"))
                 and bool(crect and win.is_foreground(client))))
-        self.hotkey.sync(self.engine.settings.overlay_hotkey, bool(hotkey_active))
+        target_hwnd = game if snap.get("phase") == "ingame" and game_foreground else (client or 0)
+        self.hotkey.sync(self._shortcut(), bool(hotkey_active), target_hwnd)
         # 标注层置顶：客户端不在前台（切到别的窗口）时隐藏，免得盖在别的程序上
         self.champ.update_from(snap, crect if crect and win.is_foreground(client) else None, client or 0)
         self.autoshot.tick(snap, grect, crect if crect and win.is_foreground(client) else None)
@@ -1456,6 +1530,7 @@ def run(make_engine, minimized: bool = False) -> int:
         crashlog.enable(app_home())
 
     engine = make_engine()
+    engine.settings.prepare_overlay()
     engine.start()
     ov = Overlay(engine)
     ov.set_visible(engine.settings.overlay)
@@ -1495,7 +1570,6 @@ def run(make_engine, minimized: bool = False) -> int:
                          else "上次更新没有装上，已恢复原版本。打开主界面点「立即更新」再试一次。",
                          app_icon(), 10000)
     main_win.check_update()
-    main_win.refresh_rank_if_stale()
     if not minimized:
         main_win.show_and_raise()
     app._keep = (ov, main_win, tray, server)  # 保持引用

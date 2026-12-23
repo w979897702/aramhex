@@ -73,8 +73,8 @@ try {
     }
     Set-Content -LiteralPath (Join-Path $stage 'portable.txt') -Encoding utf8 -Value @'
 这是便携版：配置、日志和下载的数据都放在本目录的 userdata 文件夹里，不写系统目录。
-删除整个文件夹即可卸载。有新版本时助手会提示，请到 GitHub 下载新的便携版替换。
-https://github.com/czgreat/aramhex/releases
+删除整个文件夹即可卸载。支持增量更新，需要完整更新时请到 GitHub 下载新的便携版。
+https://github.com/w979897702/aramhex/releases
 '@
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $root 'NOTICE.md') -Destination $stage

@@ -1,9 +1,9 @@
-"""云控配置和查分客户端。"""
+"""云控配置和资源下载。"""
 import json
 
 import pytest
 
-from lolhex import cloud, rank
+from lolhex import cloud
 
 
 class Resp:
@@ -35,10 +35,10 @@ def home(monkeypatch, tmp_path):
 
 
 def test_cloud_defaults_and_bad_values(cloud_json):
-    assert cloud.get()["rank"]["enabled"] is True
+    assert "rank" not in cloud.get()
     cloud_json({"rank": {"enabled": False, "message": "维护中", "evil": {"x": 1}}, "notice": "不是字典", "min_version": "1.2.0"})
     cfg = cloud.refresh()
-    assert cfg["rank"]["enabled"] is False and "evil" not in cfg["rank"] and cfg["notice"] == {} and cfg["min_version"] == "1.2.0"
+    assert "rank" not in cfg and cfg["notice"] == {} and cfg["min_version"] == "1.2.0"
 
 
 def test_event_requires_a_timezone_on_both_bounds(cloud_json):
@@ -50,57 +50,6 @@ def test_event_requires_a_timezone_on_both_bounds(cloud_json):
     cloud_json({"event": bounds})
     cloud.refresh()
     assert cloud.event()["mode"] == bounds["mode"]
-
-
-def test_rank_lookup_paths(monkeypatch, fake_official):
-    ok = {"as_of": "2026-10-16", "results": [{"region": "HN1", "region_name": "艾欧尼亚", "top": 0.031,
-                                               "band": "high", "band_name": "高分", "games": 120}]}
-    answers = {"a#1": (200, ok), "slow#1": (429, {"error": "查得太快了，请一分钟后再试"}), "down#1": (502, None),
-               "x#1": (404, {"error": "没有查到"}), "bad#1": (200, ["不是字典"])}
-    monkeypatch.setattr(fake_official, "rank", lambda rid, sites, timeout: answers[rid])
-    res = rank.lookup("a#1")
-    assert rank.describe(res).startswith("前 3.1%（高分）· 艾欧尼亚") and "截至 10-16" in rank.describe(res)
-    for rid, msg in (("slow#1", "一分钟"), ("down#1", "暂时不可用"), ("x#1", "没有查到"), ("bad#1", "查询失败"),
-                     ("没编号", "名字#编号")):
-        with pytest.raises(rank.RankError, match=msg):
-            rank.lookup(rid)
-    monkeypatch.setattr(cloud, "_cache", cloud._merge({"rank": {"enabled": False, "message": "查询维护中"}}))
-    with pytest.raises(rank.RankError, match="维护中"):
-        rank.lookup("a#1")
-
-
-def test_malformed_rank_result_is_rejected_on_fetch_and_restart(tmp_path, fake_official):
-    from lolhex.config import Settings
-
-    path = tmp_path / "config.json"
-    valid = {"as_of": "2026-10-16", "results": [
-        {"region_name": "艾欧尼亚", "top": 0.031, "band": "high", "band_name": "高分", "games": 120}]}
-    for bad in ({**valid, "results": ["bad"]}, {**valid, "results": [{"band": "high"}]}, {**valid, "as_of": 20261016}):
-        fake_official.rank_result = (200, bad)
-        with pytest.raises(rank.RankError, match="查询失败"):
-            rank.lookup("a#1")
-        path.write_text(json.dumps({"my_rank": bad, "riot_id": "a#1"}), encoding="utf-8")
-        s = Settings.load(path)
-        assert s.my_rank == {} and s.riot_id == "a#1"
-
-    path.write_text(json.dumps({"my_rank": {**valid, "queried_at": "invalid"}}), encoding="utf-8")
-    assert Settings.load(path).my_rank == valid
-
-
-def test_rank_id_from_client_copy_is_cleaned(fake_official):
-    fake_official.rank_result = (404, {"error": "没有查到"})
-    for raw in ("⁦魅 惑⁩#⁦60051⁩", " 魅 惑 ＃ 60051 ", "﻿魅 惑#60051​"):
-        with pytest.raises(rank.RankError):
-            rank.lookup(raw)
-    assert [c[0] for c in fake_official.rank_calls] == ["魅 惑#60051"] * 3  # 名字中间的空格保留
-    with pytest.raises(rank.RankError, match="名字#编号"):
-        rank.lookup("⁦提莫⁩#⁦⁩")
-
-
-def test_rank_unreachable(fake_official):
-    fake_official.rank_result = rank.requests.ConnectionError("x")
-    with pytest.raises(rank.RankError, match="连不上"):
-        rank.lookup("a#1")
 
 
 def test_cloud_mirrors_go_after_the_official_site(cloud_json):
@@ -174,7 +123,7 @@ def test_bad_cloud_values_never_crash(monkeypatch, tmp_path):
         monkeypatch.setattr(cloud, "_cache", cloud._merge(raw))
         assert cloud.check_minutes() == 180 and cloud.data_minutes() == 360
         assert cloud.offer_update("1.2.0", "abc") is True                    # 文字 "false" 不算暂停，比例认不出按 100
-    assert cloud.get()["notice"] == {"id": "5", "text": "123"} and cloud.get()["rank"]["enabled"] is True
+    assert cloud.get()["notice"] == {"id": "5", "text": "123"} and "rank" not in cloud.get()
     assert cloud.feature("a") is True
     monkeypatch.setattr(cloud, "_cache", None)
     cloud._path().parent.mkdir(parents=True, exist_ok=True)

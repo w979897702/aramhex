@@ -25,7 +25,7 @@ from pathlib import Path
 
 import requests
 
-from . import __version__, cloud, official, rank
+from . import __version__, cloud, official
 from .config import app_home
 
 log = logging.getLogger(__name__)
@@ -151,7 +151,8 @@ def _arm(settings, delay: float | None) -> None:
 def redact(text: str, riot_id: str = "") -> str:
     """去掉日志里能认出人的东西：游戏账号名、Windows 用户名（含路径里的）、计算机名。"""
     text = _INVISIBLE.sub("", text)
-    rid = rank.normalize(_INVISIBLE.sub("", riot_id or ""))
+    rid = _INVISIBLE.sub("", riot_id or "").replace("＃", "#")
+    rid = re.sub(r"\s*#\s*", "#", rid).strip()
     name, separator, tag = rid.rpartition("#")
     names = [rid, name]
     for var in ("USERNAME", "USER", "COMPUTERNAME", "USERDOMAIN"):

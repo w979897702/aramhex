@@ -9,7 +9,7 @@ import sys
 import time
 import traceback
 
-DOWNLOAD_PAGE = "https://github.com/czgreat/aramhex/releases"
+DOWNLOAD_PAGE = "https://github.com/w979897702/aramhex/releases"
 
 
 def _crash_log(text: str) -> str:

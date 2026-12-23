@@ -1,0 +1,69 @@
+name: 发布 AramHex
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: aramhex-release
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # 连标签一起取：发版检查要和上一个正式版的外服名字表比
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13.16"  # 和 1.0.0 一样；Python 一变 python313.dll 就变，老用户没法增量更新
+          cache: pip
+      - name: 安装依赖
+        run: python -m pip install -r requirements-build.txt
+
+      - name: 核对版本号
+        run: |
+          $version = (python -c "import lolhex; print(lolhex.__version__)").Trim()
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw '无法读取正式版本号' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$version" -cne $env:GITHUB_REF_NAME) {
+            throw "标签 $env:GITHUB_REF_NAME 和源码版本 $version 不一致"
+          }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: 检查内置资料
+        run: python scripts/check_release_data.py
+
+      # 内置官方资料（static_bundled.json 等）不在这里现抓：1.1.2 起只发审核过的那份。
+      # 现抓的总表日期是当天、单英雄日期是腾讯的，对不上时程序启动就报错
+
+      - name: 测试
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: 准备 Inno Setup 6
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'innosetup-6.5.4.exe'
+          $dest = Join-Path $PWD '.tools\inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe' -OutFile $exe
+          if ((Get-FileHash $exe).Hash -ne 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1') {
+            throw 'Inno Setup 安装程序校验失败'
+          }
+          $proc = Start-Process -FilePath $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PORTABLE=1',"/DIR=`"$dest`"" -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -or !(Test-Path "$dest\ISCC.exe")) { throw '缺少 Inno Setup 6 编译器' }
+
+      # 复用本地流程：build.ps1 出包，python -m lolhex.patch 生成增量，推送 updates 和版本标签，再创建 Release。
+      - name: 打包并发布增量文件和 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./packaging/publish_release.ps1 -Version $env:RELEASE_VERSION -PythonExe python -Publish

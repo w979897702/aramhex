@@ -28,9 +28,9 @@ packaging/             PyInstaller、Inno Setup、打包脚本
 
 ## 原则
 
-- **不连接游戏客户端（不接 LCU、也不读游戏内 2999 接口）、不读内存、不注入、不模拟按键或鼠标**。只截屏识别、显示数据。
+- **只读本机接口和截图，不读写游戏内存、不注入、不模拟按键或鼠标**。选人阶段仅使用本机 LCU 阶段和选人接口，对局内仅使用本机 2999 的 `allgamedata`。请求必须在引擎锁外进行，不记录原始响应、身份或凭证。
   - 浮窗点完以后把前台还给游戏，只调用 `SetForegroundWindow`，不发任何输入。
-  - 1.1.1 起删掉了「对局中读取游戏接口」（2999）选项；老设置文件里的 `use_liveclient` 读到就丢掉。
+  - 1.1.1 起删掉了「对局中读取游戏接口」（2999）选项；老设置文件里的 `use_liveclient` 读到就丢掉。当前独立使用 `match_data_enabled`、`client_data_enabled` 控制读取，关闭后回退截图。
 - 统计数据只用数据仓库的公开格式，见 `lolhex/data/public.py` 顶部说明。改格式要升 `schema_version`，并且两个仓库一起改。
 - 网络失败不能影响使用：官方资料用上次的缓存，统计数据用内置的那份，检查更新失败时不打扰用户。
 
@@ -96,7 +96,7 @@ pwsh -NoProfile -File packaging\package.ps1 -Dist <正式程序目录> -Version 
 
 ## 云控项
 
-云控（`aramhex.com/config.json`）里的开关一律写 JSON 的 `true` / `false`（如 `rank.enabled`、`update.paused`），写成 `0`、`"false"` 1.1.0 起不认；数字写成数字；网盘链接这类文字写字符串。写错的值程序按默认值处理，不会崩。
+云控（`aramhex.com/config.json`）里的开关一律写 JSON 的 `true` / `false`（如 `update.paused`），写成 `0`、`"false"` 1.1.0 起不认；数字写成数字；网盘链接这类文字写字符串。写错的值程序按默认值处理，不会崩。
 
 1.1.2 新增的云控项（旧版本不认、直接忽略；连不上官网时用上次存下的，再没有就用默认值）：
 

@@ -19,6 +19,26 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def normalize_update_mirror(value: str) -> str:
+    """仅接受可直接拼接 GitHub 地址的 HTTPS 前缀，非法输入改为直连。"""
+    value = value.strip() if isinstance(value, str) else ""
+    if not value or re.search(r'[\s\x00-\x1f\x7f\\?#]', value):
+        return ""
+    try:
+        url = urlsplit(value)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.netloc.endswith(":") or url.port == 0):
+            return ""
+        host = url.hostname.encode("idna").decode("ascii")
+        if ":" not in host and not all(re.fullmatch(r"(?!-)[a-z0-9-]{1,63}(?<!-)", part)
+                                      for part in host.rstrip(".").split(".")):
+            return ""
+    except ValueError:
+        return ""
+    return value.rstrip("/") + "/"
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -55,7 +75,7 @@ DEFAULT_OVERLAY_HOTKEY = ""
 OVERLAY_BGS = (("standard", "透明"), ("dark", "半透明"), ("solid", "不透明"))
 # 去掉的设置项：老设置文件里有也不再写回（1.1.1 删了 2999 接口；浮窗不再对截图隐身，录屏开关也删了；
 # 自动截图只是调试用，设置页去掉，只在调试模式（debug.txt）下截）
-REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot"}
+REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot", "my_rank", "rank_rechecked"}
 # 识别频率：各种扫描间隔乘以这个倍数。电脑配置低时放慢，省 CPU
 SPEEDS = {
     "standard": ("标准（推荐）", 1.0),
@@ -162,6 +182,8 @@ class Settings:
     refresh_hours: float = 6.0
     # 启动时检查数据仓库有没有新的统计数据，有就下载（按 SHA-256 校验）。
     check_data_updates: bool = True
+    auto_update: bool = True
+    update_mirror: str = ""
     # 已校准时，检查三张卡标题区域的间隔（毫秒）。
     scan_interval_ms: int = 300
     # 已校准、没在选海克斯时（三选一关掉 5 秒后）的检查间隔（毫秒）；认出来再按上面那个快扫。
@@ -240,13 +262,21 @@ class Settings:
     # 悬浮层开关（--headless 也会关闭）。
     overlay: bool = True
     # 对局中收起详情后隐藏按钮窗口，鼠标移到原位置附近再显示；选人、三选一标签和手动选英雄提示照常显示。
-    # 1.1.7 起固定开启，设置页没有这一项；只留给云控 force 当应急开关（关掉就回到常驻按钮）。
+    # 旧测试版设置在首次读取时迁移，新版保留玩家选择。
     overlay_on_demand: bool = True
     # 1.3.1：设置页「对局中一直显示浮窗按钮」（GitHub issue #12），默认关。打开后对局里按钮常驻，不再按需隐藏；
     # 云控 features.overlay_pin_option=false 时设置页不显示这一项、也不生效（回到 1.3.0），玩家选的留着
     overlay_pinned: bool = False
     # 游戏 / 选英雄在前台时切换出装、加点详情；空字符串禁用。不影响三选一自动推荐。
     overlay_hotkey: str = DEFAULT_OVERLAY_HOTKEY
+    overlay_hotkey_mode: str = "legacy"
+    overlay_hold_manual: bool = False
+    overlay_position: list = field(default_factory=list)
+    # 本机接口只读，关闭后继续截屏识别。旧 use_liveclient 不参与迁移。
+    match_data_enabled: bool = True
+    client_data_enabled: bool = True
+    shop_auto_show: bool = True
+    death_auto_show: bool = True
     # 悬浮按钮的位置：top-right / top-left。
     overlay_corner: str = "top-right"
     # 详情的背景（1.2.0）：standard / dark / solid（见 OVERLAY_BGS）。只改右上角详情，三选一标签不变
@@ -258,9 +288,8 @@ class Settings:
     # 识别频率（见 SPEEDS）：standard / saver / low。1.1.7 起设置页没有这一项（空闲时按本机认字耗时自动放慢，
     # 见 auto_idle_factor）；以前选过的读设置时改回 standard、不算玩家改的，只留给云控。
     speed: str = "standard"
-    # 查分：自己的「名字#编号」和上次查到的结果（{"as_of", "results", "queried_at"}）
+    # 旧版保存的游戏账号仅用于日志脱敏。
     riot_id: str = ""
-    my_rank: dict = field(default_factory=dict)
     # 云控公告：已经弹过的公告 id
     seen_notice: str = ""
     # 上次运行的版本：变了说明刚更新过，提示一次「已更新到 x」
@@ -281,6 +310,17 @@ class Settings:
         self.forced: dict = {}  # 云控正在强制的项 → 玩家原来的值；存文件时写原来的值
         self.debug_mode = False  # 调试模式（debug.txt / --debug / 测试版）：详细日志 + 自动截图；不存进设置文件
         self._lock = threading.RLock()  # 界面线程和后台线程（上传日志等）都会存设置
+
+    def prepare_overlay(self):
+        """进入图形界面时迁移一次，保留玩家主动选择的背景和快捷键。"""
+        if self.overlay_hotkey_mode != "legacy":
+            return
+        self.overlay_hold_manual = True
+        self.overlay_hotkey_mode = ("custom" if self.overlay_hotkey else "off") if (
+            "overlay_hotkey" in self.user_set) else "alt"
+        if "overlay_bg" not in self.user_set and self.overlay_bg == "standard":
+            self.overlay_bg = "dark"
+        self.save()
 
     def set_by_user(self, key: str, value) -> None:
         """玩家自己改了某一项（设置页、托盘、分段下拉框）：记成玩家改的；云控正在强制这一项时，
@@ -314,6 +354,7 @@ class Settings:
         known = {f.name for f in fields(cls)}
         s = cls(**{k: v for k, v in data.items() if k in known and k != "extra"})
         _check_fields(s, log)
+        s.update_mirror = normalize_update_mirror(s.update_mirror)
         s.extra = {k: v for k, v in data.items() if k not in known and k not in REMOVED}
         if not isinstance(s.user_set, list):
             s.user_set = []
@@ -332,12 +373,6 @@ class Settings:
             s.install_id = ""  # 手改坏了：重新生成（不是字符串时请求头发不出去）
         if not isinstance(s.send_usage, bool):
             s.send_usage = str(s.send_usage).strip().lower() in ("true", "1", "yes", "on")  # 认不出就当关了
-        from .rank import valid_result
-        if s.my_rank != {} and not valid_result(s.my_rank):
-            s.my_rank = {}
-        queried_at = s.my_rank.get("queried_at")
-        if queried_at is not None and (type(queried_at) not in (int, float) or not 0 <= queried_at <= time.time()):
-            s.my_rank.pop("queried_at")
         from .i18n import normalize_lang
         s.game_lang = normalize_lang(s.game_lang)  # 以前的繁中选项 zh_TW、手改的怪值都当中文
         # 1.1.7 测试包里曾有勾选框：勾过的读设置时关掉，也不算玩家改的，只有云控能打开
@@ -345,10 +380,15 @@ class Settings:
         # 1.1.7 起设置页去掉「识别频率」，空闲时自动按本机认字耗时放慢；以前选的省电、低配改回标准
         s.speed = "standard"
         s.user_set = [k for k in s.user_set if k not in ("idle_ocr_guard", "speed")]
-        # 1.1.7 起按需按钮固定开启：1.1.7 测试版里取消过勾选的也打开，不再算玩家改的
-        s.overlay_on_demand = True
-        if "overlay_on_demand" in s.user_set:
+        if "overlay_pinned" not in data and "overlay_hotkey_mode" not in data:
+            # 仅迁移未引入常驻选项前的测试版开关。
+            s.overlay_on_demand = True
             s.user_set = [k for k in s.user_set if k != "overlay_on_demand"]
+        if s.overlay_hotkey_mode not in ("legacy", "alt", "custom", "off"):
+            s.overlay_hotkey_mode = "off"
+        if not (isinstance(s.overlay_position, list) and len(s.overlay_position) == 2
+                and all(type(x) in (int, float) and 0 <= x <= 1 for x in s.overlay_position)):
+            s.overlay_position = []
         if s.overlay_bg not in dict(OVERLAY_BGS):
             s.overlay_bg = "standard"  # 手改坏了：回到透明（1.1.9 的样子）
         if not isinstance(s.overlay_hotkey, str):
@@ -388,6 +428,7 @@ class Settings:
         """写设置文件；写不进去（只读、权限、磁盘满）只记日志，返回 False，程序照常用。"""
         path = path or app_home() / "config.json"
         with self._lock:
+            self.update_mirror = normalize_update_mirror(self.update_mirror)
             data = asdict(self)
             data.update(self.forced)  # 云控强制的项存玩家原来的值：云控撤掉就恢复
             extra = data.pop("extra", {}) or {}

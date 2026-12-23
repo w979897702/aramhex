@@ -1,4 +1,4 @@
-"""主窗口里的云控：设置（A2）和查分库更新后自动重查（A9）。无界面模式跑真主窗口。"""
+"""无界面模式下测试主窗口的云控设置和手动分段。"""
 import json
 import re
 import os
@@ -10,7 +10,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 
 @pytest.fixture
-def mw(tmp_path, monkeypatch):
+def mw(tmp_path, monkeypatch, registry):
     monkeypatch.setenv("ARAMHEX_HOME", str(tmp_path))
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     from lolhex import cloud
@@ -138,50 +138,37 @@ def test_every_setting_saves_on_change(mw, monkeypatch):
     assert not [b for b in w.findChildren(mainwindow.QPushButton) if b.text() == "保存设置"]
 
 
-def test_rank_rechecked_when_rank_db_newer(mw):
-    w, s, eng, cloud, _ = mw
-    s.riot_id = "提莫#1"
-    s.my_rank = {"as_of": "2026-10-16", "results": [{"band": "mid", "band_name": "中分", "top": 0.2,
-                                                    "region_name": "艾欧尼亚", "games": 50}]}
-    eng.set_band("mid")
-    calls = []
+def test_manual_band_defaults_to_all_and_persists(mw):
+    from lolhex.config import Settings
 
-    def fake(silent=False):
-        calls.append(silent)
-        w._rank_done("提莫#1", {"as_of": "2026-10-22", "results": [{"band": "high", "band_name": "前 5%", "top": 0.031,
-                                                                   "region_name": "艾欧尼亚", "games": 80}]}, silent)
-    w._query_rank = fake
-    cfg = cloud._merge({"rank": {"as_of": "2026-10-22"}})
-    assert w.recheck_rank_if_newer(cfg) and s.data_band == "high"  # 分段原来跟着查分选的：跟着换
-    assert w.toasts and "前 5%" in w.toasts[0] and "中分" in w.toasts[0]
-    assert not w.recheck_rank_if_newer(cfg) and calls == [True]   # 同一个日期只重查一次
-    assert not w.recheck_rank_if_newer(cloud._merge({"rank": {"as_of": "2026-10-20"}}))
-    # 玩家自己选了别的分段：只提示，不换
-    s.my_rank = {"as_of": "2026-10-01", "results": [{"band": "mid", "band_name": "中分", "top": 0.2,
-                                                    "region_name": "艾欧尼亚", "games": 50}]}
-    s.extra.pop("rank_rechecked")
-    eng.set_band("casual")
-    w.recheck_rank_if_newer(cfg)
-    assert s.data_band == "casual" and len(w.toasts) == 2
-    # 没填过查分账号：不查
-    s.riot_id = ""
-    s.extra.pop("rank_rechecked")
-    assert not w.recheck_rank_if_newer(cfg)
+    w, s, _, _, _ = mw
+    box = w.band_box
+    assert [box.itemText(i) for i in range(box.count())] == ["全体", "娱乐", "中分", "前 5%"]
+    assert box.currentText() == "全体" and s.data_band == ""
+    for code in ("casual", "mid", "high", ""):
+        box.setCurrentIndex(box.findData(code))
+        assert s.data_band == Settings.load().data_band == code
 
 
-@pytest.fixture
-def registry(monkeypatch):
-    """假的开机自启注册表：fail=True 时写不进去。"""
-    from lolhex.ui import autostart
-    reg = {"on": False, "fail": False}
+def test_no_personal_rank_controls(mw):
+    w, *_ = mw
+    assert all(label.text() != "我的水平" for label in w.findChildren(QtWidgets.QLabel))
+    assert all(edit.placeholderText() != "名字#编号" for edit in w.findChildren(QtWidgets.QLineEdit))
+    assert all(btn.text() != "查询" for btn in w.findChildren(QtWidgets.QPushButton))
 
-    def set_enabled(on):
-        if reg["fail"]:
-            raise PermissionError("拒绝访问")
-        reg["on"] = on
-    monkeypatch.setattr(autostart, "is_enabled", lambda: reg["on"])
-    monkeypatch.setattr(autostart, "set_enabled", set_enabled)
-    return reg
+
+def test_legacy_rank_cache_does_not_change_band(tmp_path):
+    from lolhex.config import Settings
+
+    path = tmp_path / "config.json"
+    old = {"data_band": "mid", "riot_id": "提莫#1", "my_rank": {"results": [{"band": "high"}]},
+           "rank_rechecked": "2026-10-20"}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.data_band == "mid" and s.riot_id == "提莫#1"
+    assert s.save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert "my_rank" not in saved and "rank_rechecked" not in saved
 
 
 def _tray(w, eng):
@@ -234,13 +221,10 @@ def test_settings_page_shows_saved(mw):
     assert w.save_hint.text() == ""
 
 
-def test_hotkey_placeholder_and_tiny_rank_percent(mw):
-    """1.2.0：快捷键框的占位字是中文；前 0.05% 不再显示成 0.0%。"""
+def test_hotkey_placeholder(mw):
     w, _, _, _, _ = mw
     edit = w.set_hotkey.findChild(QtWidgets.QLineEdit)
     assert edit.placeholderText() == "点这里按下快捷键"
-    w._show_rank({"results": [{"band_name": "顶尖", "top": 0.0005, "region_name": "艾欧尼亚", "games": 30}]})
-    assert w.my_rank_label.text() == "你：顶尖（前 0.05%）"
 
 
 def _panel_alpha(ov):

@@ -5,7 +5,6 @@
                 软件「关于」里全部列出；primary 的那条在主界面顶部显示成按钮（网站同理）
     notice      公告 {id, text, url}：同一个 id 只弹一次
     min_version 低于这个版本必须更新
-    rank        查分 {enabled, message, as_of}：可以远程关掉查询
     event       当前活动 {mode, label, start, end}：例如 first-prismatic「首次必棱彩」，活动期间改用这个规则的统计数据
     mirrors     额外线路 {update: [".../{version}"], data: [...]}：换服务器、加线路不用发版，排在内置线路前面
     features    功能开关 {名字: true/false}（1.1.2）：新做法出问题时云控关掉、退回 1.1.1 的老做法，不用发版。
@@ -71,7 +70,7 @@
 
     site        换官网地址（1.1.3）{urls: ["https://新域名"]}：检查更新、下载更新、软件里的官网链接先用这里的地址，
                 官方模块内置的永远排在最后兜底。只收 https://域名[:端口]，最多 3 个。
-                1.3.0 起配置、统计数据、官方资料、查分、日志只连官方模块内置的地址；写内置的地址可以调先后。
+                1.3.0 起配置、统计数据、官方资料、日志只连官方模块内置的地址；写内置的地址可以调先后。
 
 连不上就用上次存下的（app_home/cloud.json），再没有就用内置默认值。
 """
@@ -96,8 +95,6 @@ DEFAULT = {
     "community": [],
     "notice": {},
     "min_version": "",
-    # as_of：查分库最新数据的日期（1.1.1）；比本机上次查到的新，就自动重查一次
-    "rank": {"enabled": True, "message": "", "as_of": ""},
     "event": {"mode": "", "label": "", "start": "", "end": ""},
     "mirrors": {"update": [], "data": [], "official": []},
     "features": {},

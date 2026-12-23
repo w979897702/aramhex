@@ -1,0 +1,138 @@
+import pytest
+
+from lolhex.data.playstyles import ItemEntry, PlaystyleBuild, equipment
+from lolhex.item_rules import early_items, legendary_items
+from lolhex.recommend import decorate_destiny
+
+
+@pytest.mark.parametrize("target", [3003, 3040, 3004, 3042, 3119, 3121])
+def test_tear(target):
+    gear = (ItemEntry(target, "成装"),)
+    build = PlaystyleBuild("ap", "法师", items=gear)
+    assert early_items(build, ()) == (3070,)
+    assert not early_items(build, (target,))
+    assert not early_items(build, (3070,))
+    assert not early_items(PlaystyleBuild("ap", "法师", starter=(ItemEntry(3070, "泪"),), items=gear), ())
+
+
+def test_stacks_and_conflict():
+    gear = tuple(ItemEntry(i, str(i)) for i in (3036, 3033, 3084, 6697))
+    items, _ = equipment(gear)
+    assert [i.id for i in items] == [3036, 3084, 6697]
+    assert early_items(PlaystyleBuild("ad", "战士", items=items), {3084}) == (6697,)
+    assert legendary_items((3020, 3036, 1001, 3033), {"3036": {"total": 2000}}) == (3036,)
+
+
+def test_destiny_prefers_matching_style_without_changing_score():
+    hint = {"items": [{"style_key": "不拆", "item": "3036"}, {"style_key": "AP", "item": "3003"}]}
+    card = {"augment_id": "3081", "item_hint": hint, "score": .52}
+    decorate_destiny({"slots": [card]}, "ap", 3040)
+    assert hint["items"][0]["preferred"] and hint["items"][0]["item"] == "3003"
+    assert hint["inventory_note"] == "已出首件命中" and card["score"] == .52
+    assert "preferred" not in hint["items"][1]
+    decorate_destiny({"slots": [card]}, "ap", 3084)
+    assert "已有其他传说装" in hint["inventory_note"]
+
+
+def test_engine_decorates_only_snapshot(store, tmp_path):
+    from lolhex.config import Settings
+    from lolhex.data.playstyles import parse_hero
+    from lolhex.data.public import Dataset
+    from lolhex.engine import Engine
+    from lolhex.liveclient import LiveSnapshot
+    from lolhex.recommend import evaluate
+    from test_playstyles import documents
+    from test_public import _add_file
+
+    cfg = {"17": {"3081": {"source": "stats", "recommendation_style": "destiny_style_v1",
+                           "items": [{"item": "3036", "style": "AD", "name": "穿甲弓"},
+                                     {"item": "3003", "style": "AP", "name": "大天使"}]}}}
+    _add_file(store.dataset.folder, "hero_augment_items.json", cfg)
+    store.dataset = Dataset(store.dataset.folder, store.dataset.origin)
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    try:
+        store.playstyles._results["17"] = parse_hero(documents()["heroes/teemo.json"])
+        ev = evaluate(store, "17", ["3081"])
+        engine._set(phase="ingame", hero_id="17", evaluation=ev)
+        engine.set_playstyle("AP")
+        sample = LiveSnapshot("Teemo", 123, 15, 6, False, (3040,), "ARAM")
+        engine._publish_live(engine._poll_context("ingame"), sample)
+        hint = engine.snapshot()["evaluation"]["slots"][0]["item_hint"]
+        assert hint["items"][0]["item"] == "3003" and hint["inventory_note"] == "已出首件命中"
+        original = ev["slots"][0]["item_hint"]
+        assert original["items"][0]["item"] == "3036" and "inventory_note" not in original
+        engine.set_playstyle("AD")
+        assert engine.snapshot()["evaluation"]["slots"][0]["item_hint"]["items"][0]["item"] == "3036"
+    finally:
+        engine.stop()
+
+
+@pytest.mark.parametrize("cached", ["empty", "fallback", "previous_hero"])
+def test_closed_panel_uses_latest_styles_for_destiny_and_suggestion(store, tmp_path, monkeypatch, cached):
+    from lolhex.config import Settings
+    from lolhex.data.playstyles import HeroPlaystyles
+    from lolhex.engine import Engine
+    from lolhex.liveclient import LiveSnapshot
+
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    try:
+        rows = [{"item": "3036", "style_key": "AD"}, {"item": "3003", "style_key": "AP"}]
+        card = {"augment_id": "3081", "item_hint": {"items": rows}}
+        engine._set(phase="ingame", hero_id="17", evaluation={"slots": [card]})
+        engine._prefetch_hero("17")
+        local = PlaystyleBuild("local", "本地统计", source="fallback")
+        if cached == "fallback":
+            data = HeroPlaystyles("17", "", "local", (local,), source="fallback")
+            engine._panel_cache = ("17", {"playstyles": data})
+            assert engine.selected_style == "local"
+        elif cached == "previous_hero":
+            engine._panel_cache = ("1", {"playstyles": HeroPlaystyles("1", "", "local", (local,))})
+            assert engine.selected_style is None
+        else:
+            assert engine._panel_cache == (None, None)
+        before = engine._panel_cache
+        monkeypatch.setattr(engine, "hero_panel", lambda *_: pytest.fail("收起时不应构建面板"))
+        ad = ItemEntry(6697, "狂妄", price=2950)
+        ap = ItemEntry(3003, "大天使", price=2900)
+        builds = (PlaystyleBuild("ad", "物理", pick_rate=.2, items=(ad,), core=(ad,)),
+                  PlaystyleBuild("ap", "法师", pick_rate=.8, items=(ap,), core=(ap,)))
+        store.playstyles._results["17"] = HeroPlaystyles("17", "teemo", "ad", builds)
+        assert engine.selected_style == "ap"
+        snap = engine.snapshot()
+        first = snap["evaluation"]["slots"][0]["item_hint"]["items"][0]
+        assert snap["selected_style"] == "ap" and first["item"] == "3003" and first["preferred"]
+        assert rows[0]["item"] == "3036"
+        sample = LiveSnapshot("Teemo", 123, 50, 6, False, (126697,), "ARAM")
+        epoch = engine._poll_context("ingame")
+        engine._publish_live(epoch, sample)
+        assert engine.snapshot()["suggested_style"] is None
+        engine._publish_live(epoch, sample)
+        assert engine.snapshot()["suggested_style"] == "ad"
+        assert engine._panel_cache is before and engine.selected_style == "ap"
+    finally:
+        engine.stop()
+
+
+@pytest.mark.parametrize("name, group", [("爆发法师", "AP"), ("物理输出", "AD"), ("重装战士", "AD")])
+def test_destiny_chinese_keywords(name, group):
+    from lolhex.data.playstyles import HeroPlaystyles
+    styles = HeroPlaystyles("17", "teemo", "other", (PlaystyleBuild("other", name),))
+    rows = [{"item": "3036", "style_key": "AD"}, {"item": "3003", "style_key": "AP"}]
+    card = {"augment_id": "3081", "item_hint": {"items": rows}}
+    decorate_destiny({"slots": [card]}, "other", None, styles)
+    assert rows[0]["style_key"] == group and rows[0]["preferred"]
+    assert not rows[1].get("preferred")
+
+
+@pytest.mark.parametrize("target, actual", [(6697, 126697), (126697, 6697)])
+def test_hubris_aliases(target, actual):
+    from lolhex.data.playstyles import HeroPlaystyles
+    from lolhex.item_rules import suggest
+    entry = ItemEntry(target, "狂妄", price=2950)
+    ad = PlaystyleBuild("ad", "物理", items=(entry,), core=(entry,))
+    styles = HeroPlaystyles("17", "teemo", "ap", (PlaystyleBuild("ap", "法师"), ad))
+    assert not early_items(ad, (actual,))
+    assert early_items(ad, ()) == (target,)
+    assert legendary_items((actual,), {str(target): {"total": 2950}}) == (actual,)
+    legendary = legendary_items((actual,), {}, styles)
+    assert legendary == (actual,) and suggest(styles, "ap", legendary) == "ad"

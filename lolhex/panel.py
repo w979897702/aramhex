@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import cloud, recommend
+from .data.playstyles import fallback
 
 MIN_SHARE = 0.1     # 旧的非核心出装栏目仍按现有规则过滤低出场组合。
 
@@ -111,7 +112,7 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True) -> 
     n_heroes = len(store.ranks.get("heroes") or {}) or None
     status = store.status()
     official = status.get("official") or {}
-    return {
+    panel = {
         "hero": store.heroes.get(hid),
         "rank": {**rank, "total": n_heroes},
         "augments": augs, "builds": builds, "core_band": core_band, "skills": data.get("skills", []), "spells": data.get("spells", {}),
@@ -125,3 +126,8 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True) -> 
         "summoner_source": sum_src if summoners else "", "summoner_source_date": str(getattr(getattr(store, "dataset", None), "snapshot_at", "") or "")[:10] or None,
         "item_stats": item_stats,
     }
+    dataset = getattr(store, "dataset", None)
+    metadata = dataset.optional_table("item_metadata.json") if hasattr(dataset, "optional_table") else {}
+    cache = getattr(store, "playstyles", None)
+    panel["playstyles"] = (cache.get(hid) if cache else None) or fallback(hid, panel, metadata)
+    return panel

@@ -86,7 +86,7 @@ def test_default_window_shows_every_setting_without_scrolling(mw):
     settle()
     form = mw.tabs.widget(2).findChild(QtWidgets.QScrollArea)
     assert form.verticalScrollBar().maximum() == 0
-    for widget in (mw.set_lang, mw.corner_hint, mw.set_badge, mw.badge_preview, mw.set_usage, mw.rank_input, mw.btn_check):
+    for widget in (mw.set_lang, mw.corner_hint, mw.set_badge, mw.badge_preview, mw.set_usage, mw.btn_check):
         fully_visible(widget)
 
 
@@ -100,9 +100,9 @@ def test_scrolling_form_does_not_move_footer(mw):
     assert bar.maximum() > 0
     bar.setValue(bar.maximum())
     settle()
-    bar.setValue(mw.rank_input.mapTo(form.widget(), QPoint()).y())
+    bar.setValue(mw.set_usage.mapTo(form.widget(), QPoint()).y())
     settle()
-    fully_visible(mw.rank_input)
+    fully_visible(mw.set_usage)
     fully_visible(mw.btn_check)
     assert mw.btn_check.mapTo(mw, QPoint()) == position
     bar.setValue(0)
@@ -164,3 +164,21 @@ def test_long_data_status_does_not_push_update_off_the_right_edge(mw):
     settle()
     assert mw.centralWidget().horizontalScrollBar().maximum() == 0
     fully_visible(mw.btn_check)
+
+
+def test_local_options_persist_and_clear_data(mw):
+    from lolhex.config import Settings
+    from lolhex.liveclient import LiveSnapshot
+
+    e = mw.engine
+    e._set(phase="ingame", hero_id="17")
+    sample = LiveSnapshot("Teemo", 42, 301, 4, False, (3070,), "ARAM")
+    e._publish_live(e._poll_context("ingame"), sample)
+    assert e.snapshot()["owned_items"] == (3070,)
+    for key in ("death_auto_show", "shop_auto_show", "client_data_enabled", "match_data_enabled"):
+        box = mw.local_options[key]
+        assert box.isChecked()
+        box.click()
+        assert not getattr(Settings.load(), key)
+    assert not mw.local_options["death_auto_show"].isEnabled()
+    assert not e.snapshot()["owned_items"] and not e.snapshot()["live_connected"]

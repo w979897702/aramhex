@@ -46,6 +46,8 @@ class IconCache:
         self.folder = folder
         self.version = 0
         self.allow_network = allow_network
+        self.external_enabled = False
+        self._closed = False
         self._pending: set[str] = set()
         self._failed: dict[str, float] = {}
         # Only successfully decoded bundled keys enter this set (bounded by the
@@ -73,6 +75,27 @@ class IconCache:
             self._fetch(path, url)
         return path.as_posix() if path.exists() else None
 
+    def external(self, kind, key, icon):
+        """本地优先，外部只接收站点内经过校验的资源路径。"""
+        from .playstyles import _ICON
+        if kind not in ("item", "spell") or not str(key).isascii() or not str(key).isdigit():
+            return None
+        local = self.local(kind, str(key), None)
+        if local or not icon or not _ICON.fullmatch(icon):
+            return local
+        path = self.folder / "ext" / f"{kind}-{Path(icon).stem}.png"
+        if path.is_file():
+            return path.as_posix()
+        if self.external_enabled:
+            self._fetch(path, icon)
+        return None
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self.external_enabled = False
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
     @staticmethod
     def _unpack(kind: str, key: str, path: Path) -> bool | None:
         blob = (bundled_icons().get(kind) or {}).get(key)
@@ -96,21 +119,33 @@ class IconCache:
     def _fetch(self, path: Path, url: str) -> None:
         tag = str(path)
         with self._lock:
-            if tag in self._pending or time.time() - self._failed.get(tag, 0) < 600:
+            if self._closed or tag in self._pending or time.time() - self._failed.get(tag, 0) < 600:
                 return
             self._pending.add(tag)
-        self._pool.submit(self._download, path, url, tag)
+            self._pool.submit(self._download, path, url, tag)
 
     def _download(self, path: Path, url: str, tag: str) -> None:
         try:
-            if url.startswith("//"):
-                url = "https:" + url
-            r = http._session.get(url, timeout=15)
-            if r.status_code != 200 or not r.content.startswith(b"\x89PNG"):
-                raise ValueError(f"HTTP {r.status_code}")
+            if url.startswith("assets/"):
+                from io import BytesIO
+                from PIL import Image
+                from .playstyles import static_bytes
+                with Image.open(BytesIO(static_bytes(url, 1 << 20)), formats=["PNG", "WEBP"]) as image:
+                    if max(image.size) > 1024:
+                        raise ValueError("图标尺寸过大")
+                    output = BytesIO()
+                    image.convert("RGBA").save(output, format="PNG")
+                    body = output.getvalue()
+            else:
+                if url.startswith("//"):
+                    url = "https:" + url
+                r = http._session.get(url, timeout=15)
+                if r.status_code != 200 or not r.content.startswith(b"\x89PNG"):
+                    raise ValueError(f"HTTP {r.status_code}")
+                body = r.content
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(r.content)
+            tmp.write_bytes(body)
             tmp.replace(path)
             with self._lock:
                 self.version += 1

@@ -2,15 +2,14 @@
 
 公开源码不带官网服务器地址，也不带请求官网服务的代码；这些在官方安装包的 lolhex/_official 里。
 没有这个模块（从源码运行、自己打包）时：识别、浮窗、推荐照常，统计数据从 GitHub 数据仓库更新，
-没有查分、云控、日志上传和自动更新。
+没有云控和日志上传。打包后可以通过 GitHub 更新程序。
 
 模块要提供（API = 2）：
     sites() -> 官网地址列表
     urls(kind, sites, version) -> 公开更新的地址；kind：latest / update。这两种不要凭证，老版本、装坏的也能更新
     resource(kind, name, sites, *, method, body, byte_range, etag, timeout) -> (状态码, 内容, 响应头)
-        kind：config / data / official / logs / rank。连接、凭证、换线路都在模块里，timeout 是整次调用的总秒数。
+        kind：config / data / official / logs。连接、凭证、换线路都在模块里，timeout 是整次调用的总秒数。
         本机没准备好（文件被改过、没装完整）抛 requests.RequestException
-    rank(riot_id, sites, timeout) -> (状态码, 内容)
 """
 
 from __future__ import annotations
@@ -69,8 +68,8 @@ def broken() -> bool:
 
 
 def updatable() -> bool:
-    """官方安装包才自动更新；模块坏了也照常更新，好更新回来。"""
-    return available() or expected()
+    """所有打包版本都可更新，公开源码运行时关闭程序更新。"""
+    return available() or expected() or getattr(sys, "frozen", False)
 
 
 def sites() -> list[str]:
@@ -138,9 +137,3 @@ def download(kind: str, name: str, site_list: list[str], on_bytes=None, maximum:
         if on_bytes:
             on_bytes(len(r.content))
     return bytes(out)
-
-
-def rank(riot_id: str, site_list: list[str], timeout: float):
-    if _impl is None:
-        raise requests.ConnectionError("没有官方模块")
-    return _impl.rank(riot_id, site_list, timeout)
