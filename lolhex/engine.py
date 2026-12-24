@@ -178,6 +178,7 @@ class Engine(ItemSetSync):
             self.store.hold = lambda: (self.state["phase"] == "ingame"
                                        or bool(self.state.get("champ_select")))
         self._rescan = threading.Event()
+        self._hot_wake = False
         self._detector = None  # 延迟创建，避免没进游戏就加载 OCR 模型
         self._icon_bank = None  # 英雄头像库，头像下载好后创建
         from .data.icons import IconCache
@@ -249,7 +250,7 @@ class Engine(ItemSetSync):
         self._shop = ShopDetector()
         self._last_game = None
         self._game_recorded = False
-        self.state.update(match=self._match.snapshot, shop_open=False, offer_visible=False,
+        self.state.update(match=self._match.snapshot, shop_open=False, offer_visible=False, shard_screen=None,
                           previous_choices=(), dismissed_counters=())
         self._lcu = None
 
@@ -271,7 +272,7 @@ class Engine(ItemSetSync):
         if not self._mode_allowed():
             self._scan_epoch += 1
             self._evaluation_revision += 1
-            self.state.update(shop_open=False, offer=None, evaluation=None, offer_visible=False)
+            self.state.update(shop_open=False, offer=None, evaluation=None, offer_visible=False, shard_screen=None)
             self._shop = ShopDetector()
 
     def local_settings_changed(self):
@@ -312,11 +313,15 @@ class Engine(ItemSetSync):
                 changed = self.state["hero_id"] != hid
                 self._set(hero_id=hid, hero_source="liveclient", hero_candidates=[])
             styles = self._current_playstyles()
+            last_hot = self._match.hot_scan_until
             self.state["match"] = self._match.update(self._match.session_id, sample, metadata, styles,
                                                      self.state.get("selected_style"))
             target = lcu.target_mode(self.state["match"].game_mode)
             if target is not None and self.state["target_mode"] != target:
                 self._set_mode(target)
+            if self._match.hot_scan_until > last_hot and self._mode_allowed() and not self._rescan.is_set():
+                self._hot_wake = True
+                self._rescan.set()
             if self.state["target_mode"] is not True:
                 self._last_game = None
             elif sample and hid and not self._game_recorded:
@@ -444,6 +449,7 @@ class Engine(ItemSetSync):
             if same and not styles:
                 # 待选预览可能顶掉唯一的本地面板缓存，离线时仍能还原已导入的默认流派。
                 styles = self._imported_playstyles
+            active = None
             if styles:
                 active = styles.select(s.get("selected_style"))
                 s["selected_style"] = active.key
@@ -470,6 +476,14 @@ class Engine(ItemSetSync):
         s["suggested_shop_set_name"] = names.get(suggested) if suggested in covered else None
         # 界面装饰会改写评分和装备提示，隔离缓存，避免复制时占用引擎锁。
         s["hero_candidates"] = list(s["hero_candidates"])
+        shards = s.pop("shard_screen", None)
+        if (shards and s["phase"] == "ingame" and s["mode_allowed"] and not s.get("offer_visible")
+                and not s.get("offer") and shards[0] > time.monotonic()):
+            _, texts, boxes = shards
+            roles = (self.store.heroes.get(s["hero_id"]) or {}).get("roles") or ()
+            hints = comp.shard_hints(texts, active, roles, item_metadata(self.store))
+            if any(hints):
+                s["shards"] = {"boxes": boxes, "texts": texts, "hints": hints}
         if s.get("champ_select"):
             s["champ_select"] = {k: [row.copy() if isinstance(row, dict) else row for row in v]
                                  if isinstance(v, list) else v for k, v in s["champ_select"].items()}
@@ -680,9 +694,21 @@ class Engine(ItemSetSync):
     def rescan(self) -> None:
         with self._lock:
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
-        if self._detector:
-            self._detector._last_fp = None
-        self._rescan.set()
+            if self._detector:
+                self._detector._last_fp = None
+            self._hot_wake = False
+            self._rescan.set()
+
+    def _take_rescan(self):
+        """事件与原因一起取走。手动重扫可覆盖预热，反过来不行。"""
+        # 单线程扫描回放可以不初始化完整引擎。
+        with getattr(self, "_lock", nullcontext()):
+            if not self._rescan.is_set():
+                return None
+            reason = "hot" if getattr(self, "_hot_wake", False) else "manual"
+            self._hot_wake = False
+            self._rescan.clear()
+            return reason
 
     def set_game_lang(self, lang: str) -> None:
         """设置里换了游戏语言：换认字用的名字表，选人界面的缓存作废。"""
@@ -697,10 +723,13 @@ class Engine(ItemSetSync):
     def reset_calibration(self) -> None:
         with self._lock:
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
+            self.state["shard_screen"] = None
         if self._detector:
             self._detector.reset_calibration()
-        self.state["vision"]["calibrated"] = False
-        self._rescan.set()
+        with self._lock:
+            self.state["vision"]["calibrated"] = False
+            self._hot_wake = False
+            self._rescan.set()
 
     def hero_panel(self, hero_key) -> dict | None:
         # Qt 定时刷新调用这里：资料缺失/过期也只读缓存和内置数据。
@@ -1085,6 +1114,8 @@ class Engine(ItemSetSync):
         三选一开着、关掉后几秒内按 scan_interval_ms 快扫。对局里画面一直在动，标题条几乎每次都要认字
         （10-24 日志一局约 2500 次、每次约 35 毫秒 CPU）。"""
         ms = self.settings.scan_interval_ms
+        if getattr(getattr(self, "_match", None), "hot_scan_until", 0.) > time.monotonic():
+            return ms / 1000
         if not visible and since_hit > getattr(self.settings, "active_hold_s", Settings.active_hold_s):
             ms = max(ms, self.settings.idle_scan_ms, self.auto_idle_ms())
         return ms / 1000 * self.settings.speed_factor
@@ -1299,9 +1330,14 @@ class Engine(ItemSetSync):
                 self._log_full_scans()
                 self._log_vision_errors()
                 capture.release()  # 不在局内就关掉截屏实例：它占着上次截图大小的位图（4K 约 33MB），挂托盘时不该一直留着
-                self.state["vision"]["status"] = "idle"
+                with getattr(self, "_lock", nullcontext()):
+                    # 清理期间可能已经进局。只丢弃空闲期的请求，不在等待后吞掉新一局唤醒。
+                    if self.state["phase"] == "ingame" and self._mode_allowed():
+                        continue
+                    self.state["vision"]["status"] = "idle"
+                    self._hot_wake = False
+                    self._rescan.clear()
                 self._rescan.wait(1.0)
-                self._rescan.clear()
                 continue
             hwnd = win.find_game_window()
             rect = win.client_rect(hwnd)
@@ -1326,12 +1362,13 @@ class Engine(ItemSetSync):
             now = time.monotonic()
             if game_at is None:
                 game_at = now
-            forced = self._rescan.is_set()
-            self._rescan.clear()
+            wake = self._take_rescan()
+            forced = wake == "manual"
+            hot = wake == "hot"
             offer, ran = None, False
             self._scan_discarded = False
             try:
-                if det.calibrated_for(rect.width, rect.height) and not forced and verify_layout:
+                if det.calibrated_for(rect.width, rect.height) and not wake and verify_layout:
                     # 标题条按上一局的布局读到了卡：整块核对一次，四选一和三选一卡位错开半张，
                     # 用错布局只能读到半截名字。核对没找到卡不算这组关闭。
                     verify_layout = False
@@ -1339,7 +1376,7 @@ class Engine(ItemSetSync):
                     offer = self._observed_scan(det, rect, full=True, reason="layout", hwnd=hwnd)
                     ran = offer is not None
                 elif det.calibrated_for(rect.width, rect.height) and not forced:
-                    if now - last_strip >= self._strip_step(visible, now - last_hit):
+                    if hot or now - last_strip >= self._strip_step(visible, now - last_hit):
                         last_strip = now
                         offer = self._observed_scan(det, rect, full=False, reason="titles", hwnd=hwnd)
                         ran = True
@@ -1366,10 +1403,11 @@ class Engine(ItemSetSync):
                                 self.settings, "fallback_late_after_s", Settings.fallback_late_after_s):
                             late_logged = True
                             log.info("进对局 %.0f 秒还没认出三选一：兜底整块扫描放慢到每 %g 秒", waited, every)
-                        suspect = getattr(det, "layout_suspect", False)
+                        # 预热唤醒只读标题条，整块核对和兜底留给正常扫描周期。
+                        suspect = not hot and getattr(det, "layout_suspect", False)
                         if suspect:
                             det.clear_layout_suspect()
-                        idle = offer is None and not self._scan_discarded and not visible
+                        idle = not hot and offer is None and not self._scan_discarded and not visible
                         try_other = getattr(det, "try_other_count", None)
                         if idle and suspect and proven is None and try_other and try_other(rect.width, rect.height):
                             # 1.2.0：先按另一种张数的位置读一次标题条（很快），不等整块扫描；
@@ -1398,7 +1436,7 @@ class Engine(ItemSetSync):
                             det.alternate_count(rect.width, rect.height)
                         if hold:
                             offer = None  # 下一轮整块核对后再出推荐
-                elif forced or now - last_full >= self.settings.bootstrap_interval_s * self.settings.speed_factor:
+                elif forced or (not hot and now - last_full >= self.settings.bootstrap_interval_s * self.settings.speed_factor):
                     last_full = now
                     offer = self._observed_scan(det, rect, full=True,
                         reason="manual" if forced else "bootstrap", check_blank=True, hwnd=hwnd)
@@ -1436,7 +1474,10 @@ class Engine(ItemSetSync):
                     log.exception("三选一评估异常")
             if getattr(self, "_running", False) and self.state["phase"] == "ingame":
                 self._shop_step(rect, now, visible)
-            self._stop.wait(0.1)
+            if getattr(self, "_running", False):
+                self._rescan.wait(0.1)
+            else:
+                self._stop.wait(0.1)
 
     def _scan_invalid_reason(self, context) -> str | None:
         """Win32 几何读取很轻；不用新截图/OCR 判断一张在途画面是否仍属于当前窗口。"""
@@ -1463,7 +1504,7 @@ class Engine(ItemSetSync):
         with self._lock:
             current = self.state.get("offer")
             if context[0] == getattr(self, "_scan_epoch", 0) or (current or {}).get("_scan_context") == context:
-                self.state.update(offer=None, evaluation=None, offer_visible=False)
+                self.state.update(offer=None, evaluation=None, offer_visible=False, shard_screen=None)
         now = time.monotonic()
         if now - getattr(self, "_scan_discard_logged_at", float("-inf")) >= 60:
             self._scan_discard_logged_at = now
@@ -1512,6 +1553,12 @@ class Engine(ItemSetSync):
                 self._discard_scan(det, context, invalid)
                 outcome = "stale"
                 return None
+            if getattr(self, "state", {}).get("phase") == "ingame" and hasattr(self, "_lock"):
+                shards = None if blank or offer else getattr(det, "shard_screen", None)
+                with self._lock:
+                    if (self.state["phase"] == "ingame" and self._mode_allowed()
+                            and (not context or context[0] == getattr(self, "_scan_epoch", 0))):
+                        self.state["shard_screen"] = shards
             if offer is not None:
                 offer = replace(offer, trace={"scan": sequence, "path": "full" if full else "strip",
                     "reason": reason, "started": started, "captured": captured, "finished": finished,
@@ -1621,6 +1668,7 @@ class Engine(ItemSetSync):
                     or (context and context[0] != getattr(self, "_scan_epoch", 0))):
                 return  # 这帧识别完成时已经退出对局，不再发布旧卡片。
             self.state["offer_visible"] = True
+            self.state["shard_screen"] = None
             if getattr(offer, "group_changed", False):
                 self._evaluation_revision += 1
                 self.state.update(offer=None, evaluation=None)

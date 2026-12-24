@@ -201,8 +201,53 @@ def synergy_badges(card):
     return badges
 
 
+def _conclusions(ev):
+    """只标记展示结论。流派资料可能晚于评分到达，重算时从原始建议开始。"""
+    rows = ev["slots"]
+    best = next((r for r in rows if r.get("verdict") == "best"), None)
+    if not best:
+        return
+    ev["advice"] = ev.pop("_base_advice", ev["advice"])
+    for row in rows:
+        row.pop("conclusion", None)
+
+    def reliable(row):
+        return (row.get("score") is not None and row.get("basis") == "hero_win"
+                and (row.get("games") or 0) >= RELIABLE_GAMES
+                and not row.get("thin") and not row.get("sample_warning"))
+
+    def position(row):
+        rank, total = row.get("rank"), row.get("rank_total")
+        if (row.get("rank_basis") == "hero_rarity_win_rate" and rank and total and 0 < rank <= total):
+            return rank / total
+        return None
+
+    def required(row):
+        return any(tag == "必备" for tag, _, _ in row.get("special_matches", ()))
+
+    for row in rows:
+        if reliable(row) and row["score"] <= -2.5:
+            row["conclusion"] = "⚠ 慎选"
+    if best.get("sample_warning"):
+        return
+    top = position(best)
+    if reliable(best) and (required(best) or (
+            top is not None and best["rank_total"] >= 5 and top <= .15 and best["score"] >= 2.5)):
+        best["conclusion"] = "必留·别刷"
+        ev["_base_advice"] = ev["advice"]
+        ev["advice"] += " · 必留·别刷"
+    elif (len(rows) in (3, 4) and all(row.get("score") is not None and row.get("verdict") not in ("unknown", "nodata")
+                                    for row in rows)
+          and not any(required(row) for row in rows)
+          and (all(row["score"] < REROLL_BELOW for row in rows)
+               or all(row["score"] < 0 and (position(row) or 0) > .55 for row in rows))):
+        best["conclusion"] = "建议刷新" + (" · ⚠ 慎选" if best.get("conclusion") else "")
+        ev["_base_advice"] = ev["advice"]
+        ev["advice"] = f"{_cards(rows)}都不理想，建议刷新；若不刷新，" + ev["advice"]
+
+
 def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=None):
-    """仅装饰展示快照，不改评分、建议或卡片顺序。"""
+    """仅装饰展示快照，不改评分或卡片顺序。"""
     from .item_rules import AUGMENT_ITEMS
     picked = set(map(str, picked_augments))
     build = styles.select(active) if getattr(styles, "builds", ()) else None
@@ -230,6 +275,8 @@ def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=Non
             card["flow_synergy"] = True
         if aid in AUGMENT_ITEMS and not AUGMENT_ITEMS[aid].isdisjoint(owned):
             card["item_synergy"] = True
+    if evaluation and "advice" in evaluation:
+        _conclusions(evaluation)
 
 
 def decorate_destiny(evaluation, active, first_legendary, styles=None):
@@ -426,8 +473,6 @@ def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) 
         advice = f"{_cards(slots)}样本都偏少，「{best.get('name')}」相对好一点，仅供参考"
     elif best.get("sample_warning"):
         advice = f"「{best.get('name')}」样本偏少，相对好一点，仅供参考"
-    elif len(scored) == len(slots) and all(r["score"] < REROLL_BELOW for r in scored):
-        advice = f"{_cards(slots)}都不理想，可考虑刷新；非要选就拿「{best.get('name')}」"
     else:
         advice = f"首选「{best.get('name')}」"
         if passed:
@@ -441,7 +486,7 @@ def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) 
         advice += "（未识别英雄，按全英雄数据）"
 
     pentakill = pentakill_rates(store, hero_id) if any(a in PENTAKILL for a in slots if a) else None
-    return {
+    ev = {
         "hero_id": hero_id,
         "base_win": base,
         "slots": results,
@@ -451,3 +496,5 @@ def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) 
         "sources": {"tencent_date": (hero or {}).get("date"), "win_source": label,
                     "data_patch": (ag or {}).get("patch"), "patch": store.static.get("patch")},
     }
+    _conclusions(ev)
+    return ev

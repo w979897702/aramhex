@@ -231,6 +231,7 @@ class AugmentDetector:
         self._garbled_reads = 0    # 连续几次标题条只读到半截名字（见 GARBLED_READS）
         self._garbled_since = 0.0  # 第一次读到半截名字的时刻
         self._non_offer_until = 0.0  # 标题条读到属性碎片界面：这之前不当三选一、不兜底整块扫描
+        self._shard_titles = None
         self._group_target: list[str | None] | None = None
         self._group_counts: list[int] = [0] * 3
         self._group_since = 0.0
@@ -267,6 +268,7 @@ class AugmentDetector:
     def _layout_changed(self) -> None:
         """换成另一种卡片数：上一组卡的跟踪状态不能按列对到新布局上。"""
         n = self._n()
+        self._clear_shards()
         self._last_fp = self._last_result = self._last_window = None
         self._cells, self._pending = [None] * n, [None] * n
         self._stable = None
@@ -487,7 +489,7 @@ class AugmentDetector:
             self._pending = [None] * self._n()
             self._low_match_reads = 0
             self._garbled_reads = 0
-            self._non_offer_until = 0.0
+            self._clear_shards()
             self._group_target = None
             self._group_counts = [0] * self._n()
             self._alternating = False
@@ -502,6 +504,18 @@ class AugmentDetector:
     def non_offer_screen(self) -> bool:
         """标题条刚读到的是属性碎片界面（不是三选一）。"""
         return time.monotonic() < self._non_offer_until
+
+    def _clear_shards(self):
+        self._non_offer_until = 0.
+        self._shard_titles = None
+
+    @property
+    def shard_screen(self):
+        """独立于海克斯候选，只交付仍在有效期内的碎片文字与屏幕物理坐标。"""
+        with self._track_lock:
+            if self._shard_titles and self.non_offer_screen:
+                return self._non_offer_until, *self._shard_titles
+        return None
 
     def clear_layout_suspect(self) -> None:
         self._garbled_reads = 0
@@ -543,6 +557,7 @@ class AugmentDetector:
         在锁里做（1.3.1 起这里可能写盘），和界面线程的「重新校准」不会交错。"""
         with self._track_lock:
             if not self.calibrated_for(w, h):
+                self._clear_shards()
                 self._idle_read_at = float("-inf")
                 if self._trial_from is not None:
                     self.calibration = self._trial_from  # 正在试读另一种张数：留下的是试读前那份
@@ -565,6 +580,7 @@ class AugmentDetector:
 
     def reset_calibration(self) -> None:
         with self._track_lock:
+            self._clear_shards()
             self._idle_read_at = float("-inf")
             self._trial_from = None
             self.calibration = None
@@ -627,7 +643,11 @@ class AugmentDetector:
         """frame 为整个游戏客户区。找到 ≥2 张卡返回 Offer；3 张齐全时顺便校准。"""
         t0, c0 = time.perf_counter(), time.thread_time()
         try:
-            return self._scan_full(frame, origin)
+            result = self._scan_full(frame, origin)
+            if result:
+                with self._track_lock:
+                    self._clear_shards()
+            return result
         finally:
             self.cost["full"] += 1
             self.cost["full_s"] += time.perf_counter() - t0
@@ -995,6 +1015,7 @@ class AugmentDetector:
             if signal is not TitleSignal.EMPTY:
                 return False
             self.cost["idle_skipped"] = self.cost.get("idle_skipped", 0) + 1
+            self._clear_shards()
             return True
 
     def check_strip(self, strip: np.ndarray, win: Rect) -> Offer | None:
@@ -1080,7 +1101,7 @@ class AugmentDetector:
         # 空闲时先读一列（每轮换一列：定位和卡片数对不上时，正中那列可能刚好夹在两张卡之间），
         # 这一列没字就不读另外几列；有字照旧全读，三选一出现时不会晚。云控 features.strip_probe=false 退回
         probe = None
-        if (len(pb) >= 2 and last_result is None and stable is None and not any(pending)
+        if (len(pb) >= 2 and not self.non_offer_screen and last_result is None and stable is None and not any(pending)
                 and group_target is None and not confirming and not trial and cloud.feature("strip_probe")):
             probe = self._probe_next % len(pb)
             self._probe_next += 1
@@ -1156,7 +1177,8 @@ class AugmentDetector:
             self._cells = cells
             self._pending = pending
             if skip_rest:
-                # 只读了一列、没字：不是三选一。半截名字、碎片界面的计数都不动，等读全的那一轮再算
+                # 探测列已空，不再显示上一轮碎片提示。
+                self._clear_shards()
                 self.cost["probe_skip"] = self.cost.get("probe_skip", 0) + 1
                 self._last_result = None
                 return None
@@ -1166,11 +1188,15 @@ class AugmentDetector:
             self._mark_display_pending(offer, fresh)
             garbled = sum(1 for i, read in enumerate(fresh) if read and not slots[i]
                           and len(texts[i].strip()) >= 2 and cells[i]["conf"] >= GARBLED_CONF)
-            shards = sum(1 for i, read in enumerate(fresh) if read and not slots[i] and _non_offer_title(texts[i]))
-            if offer.matched() < 2 and shards >= 2 and cloud.feature("shard_skip"):
+            # 首次必须有两列新证据；局部换牌时可沿用指纹未变的碎片列。
+            shard_texts = tuple(t if not slots[i] and (fresh[i] or self.non_offer_screen)
+                                and _non_offer_title(t) else "" for i, t in enumerate(texts))
+            is_shard = offer.matched() < 2 and sum(map(bool, shard_texts)) >= 2 and cloud.feature("shard_skip")
+            if is_shard:
                 if not self.non_offer_screen:
                     log.info("标题条读到属性碎片界面 %s：不是三选一，%g 秒内不整块扫描", texts, NON_OFFER_HOLD_S)
                 self._non_offer_until = now + NON_OFFER_HOLD_S
+                self._shard_titles = shard_texts, tuple(boxes)
                 self._garbled_reads = 0
                 self.cost["non_offer"] = self.cost.get("non_offer", 0) + 1
             elif offer.matched() < 2 and garbled >= 2:
@@ -1182,8 +1208,8 @@ class AugmentDetector:
                              GARBLED_READS, texts, len(pb))
             elif any(fresh):
                 self._garbled_reads = 0
-            if offer.matched() >= 2:
-                self._non_offer_until = 0.0
+            if not is_shard:
+                self._clear_shards()
             if self.calibration.guess and offer.matched() == len(pb):
                 self.calibration.guess = False  # 默认位置在本机对上了，存下来
                 self._save_calibration()

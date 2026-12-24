@@ -236,10 +236,17 @@ class BadgeLayer(_Layer):
             x1, y1 = rect.right - self.EDGE, rect.bottom - self.EDGE
         return win.Rect(x0, y0, x1 - x0, y1 - y0)
 
+    @staticmethod
+    def _source(snap):
+        if snap.get("offer") and snap.get("evaluation"):
+            return snap["offer"]
+        if not snap.get("offer_visible"):
+            return snap.get("shards")
+
     def update_from(self, snap: dict, rect, hwnd: int = 0) -> None:
         self.snapshot = snap
-        ev, offer = snap.get("evaluation"), snap.get("offer")
-        if not ev or not offer or rect is None:
+        offer = self._source(snap)
+        if not offer or rect is None:
             self.hide()
             return
         self._place(self.band(rect, offer.get("boxes")), hwnd, target_h=rect.height)
@@ -284,7 +291,10 @@ class BadgeLayer(_Layer):
         return font
 
     def _badge_layout(self, snap):
-        ev, offer = snap["evaluation"], snap["offer"]
+        offer = self._source(snap)
+        if not offer:
+            return []
+        ev = snap.get("evaluation")
         show_win = snap.get("settings", {}).get("show_winrate", True)
         # 选了放下方就一直放下方：以前先截图量描述写到哪、放不下整组回标题上方，卡片淡入时半透明，
         # 后面的血条和名字透出来被当成描述，刷新后常误判跳回上方，玩家以为设置没生效
@@ -299,7 +309,13 @@ class BadgeLayer(_Layer):
         known = [b for b in boxes if b]
         centers = [((b[0] + b[2]) / 2 - ox) / unit for b in known]
         items = []
-        for r in ev["slots"]:
+        # 碎片不进入海克斯评分、连携或换牌逻辑，仅复用标签定位和穿透绘制。
+        if "hints" in offer:
+            rows = ({"index": i, "verdict": "shard", "hint": hint}
+                    for i, hint in enumerate(offer["hints"]) if hint)
+        else:
+            rows = ev["slots"]
+        for r in rows:
             i = r["index"]
             pending = offer.get("pending_columns") or ()
             if i < len(pending) and pending[i]:
@@ -313,6 +329,13 @@ class BadgeLayer(_Layer):
             x1 = (box[2] - ox) / unit
             y0 = (box[1] - oy) / unit
             cx = (x0 + x1) / 2
+            limit = max(1, int(min((abs(x - cx) for x in centers if abs(x - cx) > .5), default=328)) - 8)
+            yc = ((box[1] + box[3]) / 2 - oy) / unit
+            if r["verdict"] == "shard":
+                label = r["hint"]
+                w = min(limit, fm_big.horizontalAdvance(label) + 22)
+                items.append((r, label, QColor("#84e5da"), [], cx, w, 30, y0, yc, limit))
+                continue
             label, color = VERDICT.get(r["verdict"], VERDICT["unknown"])
             unread = offer.get("unread_since") or ()
             since = unread[i] if i < len(unread) and not r.get("augment_id") else None
@@ -324,6 +347,10 @@ class BadgeLayer(_Layer):
                 label = NODATA_NOTE
             if r.get("thin") == "too_few":
                 label = "样本太少 · 建议刷新"
+            if r.get("conclusion") and not any(pending):
+                label = r["conclusion"]
+                if label != "必留·别刷":
+                    color = VERDICT["reroll"][1]
             lines = []
             if r.get("score") is not None:
                 s = f"{r['score']:+.1f}"
@@ -356,10 +383,8 @@ class BadgeLayer(_Layer):
             w = max(170.0, x1 - x0, fm_big.horizontalAdvance(label) + 20,
                     max((fm_small.horizontalAdvance(ln) for ln in lines), default=0) + 16)
             # 提示独立量宽，四张卡按相邻中心距离留缝，不能借用邻卡空间。
-            limit = max(1, int(min((abs(x - cx) for x in centers if abs(x - cx) > .5), default=328)) - 8)
             w = min(w, limit)
             h = 30 + 18 * len(lines)
-            yc = ((box[1] + box[3]) / 2 - oy) / unit
             items.append((r, label, color, lines, cx, w, h, y0, yc, limit))
         result = []
         for r, label, color, lines, cx, w, h, y0, yc, limit in items:
@@ -378,7 +403,7 @@ class BadgeLayer(_Layer):
 
     def paintEvent(self, _):
         snap = self.snapshot
-        if not snap.get("evaluation") or not snap.get("offer"):
+        if not self._source(snap):
             win.set_drawn(type(self).__name__, [])
             return
         show_win = snap.get("settings", {}).get("show_winrate", True)
@@ -394,10 +419,10 @@ class BadgeLayer(_Layer):
         for r, label, color, lines, rect, hr, cx, y0, yc in self._badge_layout(snap):
             drawn.append(rect)
             p.setPen(Qt.NoPen)
-            best = r["verdict"] == "best"
+            best = r["verdict"] == "best" and color == VERDICT["best"][1]
             p.setBrush(QColor(13, 52, 43, 238) if best else QColor(10, 12, 16, 225))
             p.drawRoundedRect(rect, 6, 6)
-            p.setPen(QPen(color, 2 if r["verdict"] == "best" else 1))
+            p.setPen(QPen(color, 2 if best else 1))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6)
             if best:
@@ -1539,6 +1564,8 @@ class ControlPanel(QWidget):
                 if card.get("desc"):
                     descriptions.append(escape((card.get("name") or "") + " · " + card["desc"]).replace("\n", "<br>"))
                 badges = recommend.synergy_badges(card)
+                if not waiting and card.get("conclusion"):
+                    badges.insert(0, card["conclusion"])
                 for tag, key, title in card.get("special_matches", ()):
                     href = f"style:{len(self._style_links)}"
                     self._style_links[href] = key, hid

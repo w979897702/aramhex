@@ -16,7 +16,7 @@ from html import escape
 from importlib import resources
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea,
@@ -500,6 +500,8 @@ class MainWindow(QMainWindow):
         viewport.setFrameShape(QScrollArea.NoFrame)
         viewport.setWidget(root)
         self.setCentralWidget(viewport)
+        for combo in self.findChildren(QComboBox):
+            combo.installEventFilter(self)
         self._root_layout, self._card_layouts = lay, [scl, hl, ubv]
 
         self.timer = QTimer(self)
@@ -1683,6 +1685,20 @@ class MainWindow(QMainWindow):
         # 每行一段、留点间距：图标行直接换行会上下贴在一起
         return "".join(f"<p style='margin:0 0 5px 0'>{line}</p>" for line in out)
 
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and isinstance(obj, QComboBox) and not obj.view().isVisible():
+            # 过滤器吞掉事件后 Qt 不会自动转发，显式交给最近可滚动的视口。
+            event.ignore()
+            parent = obj.parentWidget()
+            while parent:
+                if isinstance(parent, QScrollArea):
+                    QApplication.sendEvent(parent.viewport(), event)
+                    if event.isAccepted():
+                        break
+                parent = parent.parentWidget()
+            return True
+        return super().eventFilter(obj, event)
+
     def _render_offer(self, ev, show_win, pending=None):
         count = len(ev["slots"]) if ev else 0
         columns = 2 if count == 4 else 3
@@ -1713,6 +1729,9 @@ class MainWindow(QMainWindow):
             v, col = VERDICT_CN.get(r["verdict"], VERDICT_CN["unknown"])
             if r["verdict"] == "best" and r.get("sample_warning"):
                 v = "相对较好，仅供参考"
+            if not waiting and r.get("conclusion"):
+                v = r["conclusion"]
+                col = "#187647" if v == "必留·别刷" else "#b44629"
             lines = [f"<b style='color:{col}'>{v}</b>", f"<b>{r.get('name') or '未识别'}</b>"]
             meta = [RARITY_CN.get(r.get("rarity"), "")]
             if r.get("tier"):

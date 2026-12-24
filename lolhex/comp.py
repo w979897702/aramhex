@@ -5,6 +5,65 @@ from .panel import sort_summoners
 # 有明显治疗或持续回复机制的英雄，避免按战士或辅助标签一概推断。
 HEALERS = {"8", "16", "19", "36", "50", "266", "350"}
 
+# 同一组内不分先后。只匹配明确属性名，不把随机碎片或读错的标题猜成属性。
+SHARD_PRIORITIES = {
+    "法师": ("法强", "急速", "法穿"),
+    "战士": ("攻击力", "生命", "急速"),
+    "射手": ("攻速", "暴击", "攻击力"),
+    "坦克": ("双抗", "生命", "韧性"),
+    "刺客": ("穿甲", "攻击力", "急速"),
+    "辅助": ("治疗护盾", "急速", "法强"),
+}
+_SHARD_NAMES = {
+    "法强": ("法术强度", "法强", "魔法攻擊", "abilitypower"),
+    "急速": ("技能急速", "技能加速", "急速", "abilityhaste"),
+    "法穿": ("法术穿透", "魔法穿透", "法穿", "magicpenetration"),
+    "攻击力": ("攻击力", "物理攻擊", "攻擊", "attackdamage"),
+    "生命": ("生命值", "生命", "生命值与体型", "生命和體型", "health", "healthandsize"),
+    "攻速": ("攻击速度", "攻速", "attackspeed"),
+    "暴击": ("暴击", "暴击伤害", "暴擊", "暴擊傷害", "critical", "criticaldamage", "criticalstrike"),
+    "双抗": ("护甲", "魔法抗性", "魔抗", "物理防禦", "魔法防禦", "armor", "magicresist", "magicresistance"),
+    "韧性": ("韧性", "韌性", "tenacity"),
+    "穿甲": ("穿甲", "物理致命", "lethality"),
+    "治疗护盾": ("治疗与护盾强度", "治療與護盾量", "heal&shieldpower"),
+}
+
+
+def shard_profile(build, roles, metadata):
+    """优先尊重玩家选择，流派名不明确时再用核心装备和英雄定位。"""
+    name = getattr(build, "name", "").lower()
+    for profile, words in (("战士", ("战士", "重装", "半肉")),
+                           ("坦克", ("坦克", "肉", "坦度", "心之钢")),
+                           ("辅助", ("辅助", "奶妈", "护盾")),
+                           ("法师", ("法师", "法术", "法强", "法穿", "ap")),
+                           ("射手", ("射手", "暴击", "攻速", "特效", "adc")),
+                           ("刺客", ("刺客", "穿甲"))):
+        if any(word in name for word in words):
+            return profile
+    if getattr(build, "key", "").lower() == "ap":
+        return "法师"
+    tags = [(metadata.get(str(item.id)) or {}).get("types") or ()
+            for item in (getattr(build, "core", ()) or getattr(build, "items", ()))[:3]]
+    for profile, stats in (("法师", {"SpellDamage"}), ("射手", {"CriticalStrike", "AttackSpeed"}),
+                           ("坦克", {"Armor", "SpellBlock", "MagicResist"}), ("刺客", {"ArmorPenetration"})):
+        if sum(not stats.isdisjoint(row) for row in tags) >= 2:
+            return profile
+    if sum({"Damage", "Health"}.issubset(row) for row in tags) >= 2:
+        return "战士"
+    role_names = {"marksman": "射手", "mage": "法师", "fighter": "战士", "tank": "坦克",
+                  "assassin": "刺客", "support": "辅助"}
+    return next((role_names[r] for r in roles if r in role_names), None)
+
+
+def shard_hints(texts, build, roles, metadata):
+    profile = shard_profile(build, roles, metadata)
+    preferred = SHARD_PRIORITIES.get(profile, ())
+    hints = []
+    for text in texts:
+        name = "".join(text.lower().split()).removesuffix("碎片").removesuffix("shard")
+        hints.append(next((f"{profile}优先 · {stat}" for stat in preferred if name in _SHARD_NAMES[stat]), ""))
+    return tuple(hints)
+
 
 def _profile(heroes, hid):
     roles = set((heroes.get(hid) or {}).get("roles") or ())

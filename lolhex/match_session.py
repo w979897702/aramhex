@@ -40,6 +40,8 @@ class MatchSession:
         self._suggestion = None
         self._last_dead = None
         self._last_live = 0.
+        self._seen_levels = set()
+        self.hot_scan_until = 0.
 
     def confirm_augment(self, aid):
         aid = str(aid)
@@ -58,6 +60,8 @@ class MatchSession:
         return self.snapshot
 
     def first_offer_closed(self):
+        # 每轮关卡都结束预热，只有首轮才建立买装基线。
+        self.hot_scan_until = 0.
         if not self._first_closed:
             self._first_closed = True
             if self.snapshot.live_connected:
@@ -78,6 +82,8 @@ class MatchSession:
             return self.snapshot
         prev = self.snapshot
         if sample is None:
+            if disabled:
+                self.hot_scan_until = 0.
             self._pending = Counter()
             self._suggestion = None
             if not disabled and prev.live_connected and monotonic() - self._last_live <= 2:
@@ -90,7 +96,15 @@ class MatchSession:
                                           death_event_seq=prev.death_event_seq,
                                           purchased_after_first_offer=prev.purchased_after_first_offer)
             return self.snapshot
-        self._last_live = monotonic()
+        now = monotonic()
+        # 初次接入、断流后首帧仅建立基线，避免把已在该等级或已经存活误当作事件。
+        if prev.live_connected and now - self._last_live <= 2:
+            level_up = (sample.level in (3, 7, 11, 15) and prev.level < sample.level
+                        and sample.level not in self._seen_levels)
+            if level_up or (prev.is_dead and not sample.is_dead):
+                self.hot_scan_until = now + 12.
+        self._seen_levels.add(sample.level)
+        self._last_live = now
         purchased = prev.purchased_after_first_offer
         if self._first_closed and not purchased:
             inventory = Counter(sample.items)
