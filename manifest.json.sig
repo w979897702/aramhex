@@ -1,0 +1,1 @@
+{"version": 1, "purpose": "manifest", "key_id": "a48e64f74c84a718", "signature": "9fe330e9cb0aa3e3d176f50e5f581f524a757109bc18bd0f96594f8120bd63a71802e79861dc83d8499c1e058f48c03f1bc741105c94b15430afaf102f13870b"}

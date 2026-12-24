@@ -1,0 +1,552 @@
+{
+  "source": "wiki.leagueoflegends.com",
+  "updated": "2026-12-08",
+  "heroes": {
+    "1": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05,
+      "shielding": 0.9
+    },
+    "2": {
+      "dmg_dealt": 1.05
+    },
+    "3": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05
+    },
+    "5": {
+      "dmg_dealt": 0.95
+    },
+    "6": {
+      "dmg_taken": 1.05
+    },
+    "7": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "ability_haste": 20
+    },
+    "9": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "10": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.1
+    },
+    "12": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05,
+      "healing": 0.8
+    },
+    "13": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "14": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.1,
+      "ability_haste": -10
+    },
+    "15": {
+      "dmg_dealt": 0.93,
+      "dmg_taken": 1.05
+    },
+    "16": {
+      "ability_haste": 10
+    },
+    "17": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.1,
+      "ability_haste": -15
+    },
+    "18": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "19": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "20": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "healing": 1.1,
+      "shielding": 1.2,
+      "tenacity": 1.2
+    },
+    "21": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "22": {
+      "dmg_dealt": 1.05
+    },
+    "23": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "healing": 1.2
+    },
+    "24": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.97
+    },
+    "25": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.1
+    },
+    "26": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "27": {
+      "dmg_taken": 1.08
+    },
+    "28": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "tenacity": 1.2
+    },
+    "29": {
+      "dmg_taken": 0.95
+    },
+    "30": {
+      "dmg_dealt": 0.93,
+      "dmg_taken": 1.05
+    },
+    "31": {
+      "dmg_taken": 1.1
+    },
+    "34": {
+      "dmg_dealt": 1.05
+    },
+    "35": {
+      "dmg_dealt": 1.05
+    },
+    "36": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05,
+      "healing": 0.9
+    },
+    "38": {
+      "dmg_taken": 0.95
+    },
+    "39": {
+      "dmg_dealt": 1.05,
+      "ability_haste": 20
+    },
+    "40": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05,
+      "healing": 0.9
+    },
+    "41": {
+      "dmg_dealt": 1.05
+    },
+    "42": {
+      "dmg_taken": 0.9,
+      "ability_haste": -20
+    },
+    "44": {
+      "dmg_taken": 1.1
+    },
+    "45": {
+      "dmg_dealt": 0.93,
+      "dmg_taken": 1.1
+    },
+    "48": {
+      "dmg_taken": 1.05
+    },
+    "50": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.15,
+      "healing": 0.8
+    },
+    "55": {
+      "ability_haste": 10,
+      "tenacity": 1.2
+    },
+    "56": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "healing": 1.2
+    },
+    "57": {
+      "dmg_dealt": 0.85,
+      "dmg_taken": 1.1
+    },
+    "58": {
+      "healing": 1.1
+    },
+    "60": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.9,
+      "tenacity": 1.1
+    },
+    "63": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.1,
+      "ability_haste": -10
+    },
+    "64": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "healing": 1.1,
+      "shielding": 1.2,
+      "energyregen_mod": 1.2
+    },
+    "67": {
+      "dmg_taken": 0.95
+    },
+    "74": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.1
+    },
+    "75": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05
+    },
+    "76": {
+      "dmg_dealt": 1.1
+    },
+    "79": {
+      "dmg_taken": 0.95
+    },
+    "84": {
+      "dmg_taken": 0.95,
+      "tenacity": 1.2,
+      "energyregen_mod": 1.2
+    },
+    "85": {
+      "energyregen_mod": 1.2
+    },
+    "86": {
+      "dmg_taken": 0.95
+    },
+    "89": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "90": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.1
+    },
+    "91": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "tenacity": 1.2
+    },
+    "92": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.92
+    },
+    "96": {
+      "dmg_dealt": 0.92,
+      "dmg_taken": 1.1
+    },
+    "98": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "99": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.1,
+      "shielding": 0.9
+    },
+    "101": {
+      "dmg_dealt": 0.93,
+      "dmg_taken": 1.05
+    },
+    "102": {
+      "dmg_taken": 0.95
+    },
+    "103": {
+      "healing": 0.9
+    },
+    "105": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "tenacity": 1.1
+    },
+    "107": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.92,
+      "tenacity": 1.2
+    },
+    "111": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.1
+    },
+    "114": {
+      "dmg_taken": 0.95
+    },
+    "115": {
+      "dmg_dealt": 0.92,
+      "dmg_taken": 1.2,
+      "ability_haste": -20
+    },
+    "119": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "120": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.9,
+      "healing": 1.2,
+      "ability_haste": 10
+    },
+    "121": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "healing": 1.2,
+      "tenacity": 1.2
+    },
+    "122": {
+      "dmg_dealt": 1.05
+    },
+    "126": {
+      "dmg_dealt": 1.05
+    },
+    "127": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "133": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "tenacity": 1.2,
+      "total_as": 1.025
+    },
+    "134": {
+      "dmg_dealt": 1.05,
+      "ability_haste": 5
+    },
+    "141": {
+      "healing": 0.8,
+      "tenacity": 1.2
+    },
+    "142": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.95
+    },
+    "143": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05,
+      "ability_haste": -10
+    },
+    "145": {
+      "dmg_taken": 0.9,
+      "total_as": 1.025
+    },
+    "147": {
+      "dmg_taken": 1.2,
+      "healing": 0.8,
+      "shielding": 0.8,
+      "ability_haste": -20
+    },
+    "150": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "total_as": 1.025
+    },
+    "154": {
+      "dmg_taken": 0.96,
+      "healing": 1.1
+    },
+    "157": {
+      "total_as": 1.025
+    },
+    "161": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "164": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "healing": 1.2,
+      "shielding": 1.1,
+      "ability_haste": 10
+    },
+    "166": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "202": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "203": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "total_as": 1.025
+    },
+    "221": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.95
+    },
+    "222": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05
+    },
+    "223": {
+      "dmg_taken": 1.05
+    },
+    "233": {
+      "dmg_dealt": 1.05,
+      "healing": 1.1
+    },
+    "234": {
+      "dmg_dealt": 1.05
+    },
+    "235": {
+      "dmg_dealt": 0.92,
+      "dmg_taken": 1.05
+    },
+    "236": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "ability_haste": 10,
+      "tenacity": 1.2
+    },
+    "238": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95,
+      "tenacity": 1.2,
+      "energyregen_mod": 1.2
+    },
+    "240": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.9
+    },
+    "245": {
+      "dmg_dealt": 1.1,
+      "tenacity": 1.2
+    },
+    "246": {
+      "dmg_dealt": 1.15,
+      "dmg_taken": 0.9,
+      "ability_haste": 20,
+      "tenacity": 1.2
+    },
+    "254": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.95
+    },
+    "266": {
+      "dmg_dealt": 1.05
+    },
+    "267": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "268": {
+      "dmg_taken": 0.95,
+      "ability_haste": 20,
+      "total_as": 1.025
+    },
+    "412": {
+      "dmg_taken": 1.05
+    },
+    "420": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05,
+      "healing": 0.8
+    },
+    "421": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.9
+    },
+    "427": {
+      "dmg_dealt": 0.95,
+      "shielding": 0.9
+    },
+    "429": {
+      "dmg_dealt": 1.05
+    },
+    "432": {
+      "dmg_dealt": 1.15,
+      "dmg_taken": 0.85,
+      "healing": 1.2
+    },
+    "497": {
+      "dmg_taken": 0.95,
+      "ability_haste": 10
+    },
+    "498": {
+      "dmg_dealt": 1.05,
+      "total_as": 1.03
+    },
+    "516": {
+      "dmg_dealt": 0.9,
+      "dmg_taken": 1.05
+    },
+    "517": {
+      "dmg_dealt": 1.05
+    },
+    "526": {
+      "dmg_dealt": 0.95,
+      "shielding": 0.9
+    },
+    "555": {
+      "dmg_dealt": 1.1,
+      "dmg_taken": 0.9,
+      "tenacity": 1.2
+    },
+    "711": {
+      "dmg_dealt": 0.95
+    },
+    "777": {
+      "dmg_dealt": 1.05,
+      "dmg_taken": 0.97,
+      "total_as": 1.025
+    },
+    "799": {
+      "dmg_taken": 1.05
+    },
+    "800": {
+      "ability_haste": -10
+    },
+    "805": {
+      "dmg_dealt": 1.15
+    },
+    "875": {
+      "dmg_taken": 1.1
+    },
+    "876": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "887": {
+      "dmg_dealt": 1.02
+    },
+    "888": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "893": {
+      "ability_haste": 10
+    },
+    "897": {
+      "dmg_dealt": 1.05
+    },
+    "901": {
+      "dmg_taken": 1.02,
+      "ability_haste": -10
+    },
+    "902": {
+      "healing": 0.95,
+      "shielding": 0.9,
+      "ability_haste": -10
+    },
+    "904": {
+      "dmg_dealt": 0.95,
+      "dmg_taken": 1.05
+    },
+    "910": {
+      "dmg_dealt": 0.95
+    },
+    "950": {
+      "dmg_dealt": 1.1,
+      "ability_haste": 10
+    }
+  }
+}
