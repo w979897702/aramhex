@@ -26,7 +26,7 @@ def build_item_sets(hero_id: str, hero_name: str, styles: HeroPlaystyles) -> lis
         blocks = [block for block in blocks if block["items"]]
         if blocks:
             result.append({
-                "uid": f"{UID_PREFIX}{hero_id}-{key}", "title": f"【AramHex】{hero_name} · {name}",
+                "uid": f"{UID_PREFIX}{hero_id}-{key}", "title": name,
                 "type": "custom", "map": "HA", "mode": "any", "startedFrom": "blank",
                 "associatedChampions": [int(hero_id)], "associatedMaps": [12],
                 "sortrank": MAX_SETS_PER_HERO - len(result), "blocks": blocks,
@@ -40,7 +40,8 @@ def build_item_sets(hero_id: str, hero_name: str, styles: HeroPlaystyles) -> lis
         starter.extend(item_rules.early_items(build, ()))
         title = "出门装" + (f" · 加点 {build.skill_order}" if build.skill_order else "")
         core = [item.id for item in build.core]
-        append(build.key, build.name, [
+        name = f"{build.name} {build.win_rate:.1%}" if build.win_rate is not None else build.name
+        append(build.key, name, [
             _block(title, starter),
             _block("核心三件", core),
             _block("后续推荐", (item.id for item in build.items if item.id not in core)),

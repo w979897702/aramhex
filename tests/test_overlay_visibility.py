@@ -363,14 +363,14 @@ def test_smart_prompt_and_manual_override(scene):
     p = scene.p
     scene.engine.settings.prepare_overlay()
     p.visibility.__init__()
-    snap = dict(scene.engine.snapshot(), shop_set_covered=True, shop_set_name="【AramHex】提莫 · 法术流",
+    snap = dict(scene.engine.snapshot(), shop_set_covered=True, shop_set_name="法术流 53.4%",
                 skill_order="主E副W", offer_visible=True, shop_open=True)
     p.update_from(snap)
     p.show()
     snap.update(offer_visible=False)
     p.update_from(snap)
     p.place(scene.rect)
-    assert not p.expanded and p.edge.isVisible() and "主E副W" in p.edge.text() and "法术流" in p.edge.text()
+    assert not p.expanded and p.edge.isVisible() and "主E副W" in p.edge.text() and "法术流 53.4%" in p.edge.text()
     scene.clock[0] += 5
     p.update_from(snap)
     p.place(scene.rect)

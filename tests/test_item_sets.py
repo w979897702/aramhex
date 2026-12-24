@@ -22,12 +22,12 @@ def entries(*ids):
 BUILD = PlaystyleBuild("ap", "法术流", starter=entries(1056, 1056), core=entries(3003, 3084, 3115),
                        items=entries(3003, 3084, 3115, 3135, 3135, -1, 0, True), boots=entries(3020),
                        skill_order="主E副W")
-CRIT = PlaystyleBuild("crit", "暴击流", core=entries(3031), items=entries(3031))
+CRIT = PlaystyleBuild("crit", "暴击流", win_rate=.534, core=entries(3031), items=entries(3031))
 SPECIAL = SpecialPlay("r", "大腕暴击R流", "", ("贪欲束缚",), (), entries(3031, 3094))
 STYLES = HeroPlaystyles("17", "teemo", "ap", (BUILD, CRIT), (SPECIAL,))
 PATH = "/lol-item-sets/v1/item-sets/42/sets"
 PLAYER = [{"uid": "wegame-1", "title": "助手以外", "extra": [{"id": "3031"}]},
-          {"title": "【AramHex】同名自建方案"}, {"uid": "frank-aramhex-2", "blocks": []}]
+          {"title": "暴击流 53.4%"}, {"uid": "frank-aramhex-2", "blocks": []}]
 EXISTING = {"accountId": 18, "timestamp": 1, "other": {"keep": True},
             "itemSets": [PLAYER[0], {"uid": "aramhex-1-ap"}, *PLAYER[1:]]}
 
@@ -42,7 +42,7 @@ def offline(monkeypatch):
 def test_build_independent_sets_and_blocks():
     sets = item_sets.build_item_sets("17", "提莫", STYLES)
     assert [s["uid"] for s in sets] == ["aramhex-17-ap", "aramhex-17-crit", "aramhex-17-special:r"]
-    assert [s["title"] for s in sets] == [f"【AramHex】提莫 · {name}" for name in ("法术流", "暴击流", "特殊·大腕暴击R流")]
+    assert [s["title"] for s in sets] == ["法术流", "暴击流 53.4%", "特殊·大腕暴击R流"]
     assert sets[0]["sortrank"] > sets[1]["sortrank"] > sets[2]["sortrank"]
     for s in sets:
         assert s["associatedChampions"] == [17] and s["associatedMaps"] == [12]
@@ -57,6 +57,17 @@ def test_build_independent_sets_and_blocks():
     assert blocks[2]["items"] == [{"id": "3135", "count": 1}]
     assert [b["type"] for b in sets[1]["blocks"]] == ["核心三件"]
     assert len(sets[2]["blocks"]) == 1 and sets[2]["blocks"][0]["type"] == "必备海克斯：贪欲束缚"
+
+
+@pytest.mark.parametrize("rate,title", [(None, "暴击流"), (0, "暴击流 0.0%"), (.5348, "暴击流 53.5%")])
+def test_title_changes_without_changing_uid_or_player_sets(rate, title):
+    styles = replace(STYLES, builds=(replace(CRIT, win_rate=rate),))
+    rows = item_sets.build_item_sets("17", "提莫", styles)
+    assert [(row["uid"], row["title"]) for row in rows] == [
+        ("aramhex-17-crit", title), ("aramhex-17-special:r", "特殊·大腕暴击R流")]
+    player = {"uid": "player-crit", "title": title}
+    merged = item_sets.merge_item_sets({"itemSets": [player]}, rows)
+    assert item_sets.clear_item_sets(merged)["itemSets"] == [player]
 
 
 def test_limit_default_and_regular_priority():
@@ -439,8 +450,8 @@ def test_import_coverage_and_preview_while_writing(engine, client, monkeypatch):
     engine._set(phase="ingame", champ_select=None)
     engine._set(match=replace(engine.state["match"], suggested_style=SPECIAL.key))
     snap = engine.snapshot()
-    assert snap["shop_set_covered"] and "暴击流" in snap["shop_set_name"]
-    assert "大腕暴击R流" in snap["suggested_shop_set_name"]
+    assert snap["shop_set_covered"] and snap["shop_set_name"] == "暴击流 53.4%"
+    assert snap["suggested_shop_set_name"] == "特殊·大腕暴击R流"
     engine._set(hero_id="1")
     assert not engine.snapshot()["shop_set_covered"]
     engine._set(hero_id="17")
@@ -470,7 +481,7 @@ def test_local_import_survives_panel_cache_replacement(engine, client, monkeypat
     engine._set(phase="ingame", champ_select=None)
     snap = engine.snapshot()
     assert snap["shop_set_covered"] and snap["selected_style"] == "local"
-    assert "本地统计" in snap["shop_set_name"]
+    assert snap["shop_set_name"] == "本地统计"
 
 
 def test_unconfirmed_write_invalidates_previous_coverage(engine, client, monkeypatch):
