@@ -5,15 +5,15 @@ from lolhex.liveclient import LiveSnapshot
 from lolhex.match_session import MatchSession
 
 
-def sample(*items, dead=False):
-    return LiveSnapshot("Teemo", 55, 380, 5, dead, items, "ARAM")
+def sample(*items, dead=False, gold=380):
+    return LiveSnapshot("Teemo", 55, gold, 5, dead, items, "ARAM")
 
 
 def test_purchase_baseline_undo_and_duplicates():
     session = MatchSession()
 
     def observed(*items):
-        return session.update(session.session_id, sample(*items), {}).purchased_after_first_offer
+        return session.update(session.session_id, sample(*items, gold=299), {}).purchased_after_first_offer
 
     assert not observed(3070, 1001)
     session.first_offer_closed()
@@ -42,6 +42,31 @@ def test_death_edges_and_disconnection():
             for d in (False, True, True, False, True)] == [0, 1, 1, 1, 2]
     assert not s.update(s.session_id, None, {}).live_connected
     assert s.update(s.session_id, sample(dead=True), {}).death_event_seq == 2
+
+
+def test_drop_one_sample_does_not_clear_inventory_or_revive():
+    s = MatchSession()
+    s.update(s.session_id, sample(), {})
+    s.update(s.session_id, sample(3070, dead=True), {})
+    lost = s.update(s.session_id, None, {})
+    assert lost.is_dead and lost.owned_items == (3070,)
+    assert s.update(s.session_id, sample(3070, dead=True), {}).death_event_seq == 1
+    s.update(s.session_id, None, {})
+    expired = s.update(s.session_id, None, {})
+    assert not expired.owned_items and not expired.is_dead
+
+
+def test_first_purchase_waits_for_budget_or_build():
+    build = PlaystyleBuild("ap", "法师", starter=(ItemEntry(3070, "泪"),), core=(ItemEntry(3003, "大天使"),))
+    styles = HeroPlaystyles("17", "teemo", "ap", (build,))
+    for iid, gold, ready in [(2003, 450, False), (1001, 300, False), (1001, 299, True),
+                             (2003, None, True), (3070, 550, True), (3003, 800, True)]:
+        s = MatchSession()
+        s.update(s.session_id, sample(), {})
+        s.first_offer_closed()
+        for _ in range(2):
+            snap = s.update(s.session_id, sample(iid, gold=gold), {}, styles)
+        assert snap.purchased_after_first_offer is ready
 
 
 def test_confirm_style_and_legendary():
@@ -73,10 +98,20 @@ def test_first_legendary_latches_until_sold_or_undone():
     assert observe(3003) == 3003
     assert observe(3036, 3003) == 3003
     assert observe(3084, 3036, 3040) == 3040
-    assert session.update(session.session_id, None, {}).first_legendary is None
+    assert session.update(session.session_id, None, {}).first_legendary == 3040
     assert observe(3036, 3040, 3084) == 3040
     assert observe(3084, 3036) == 3084
     assert observe(3036, 3084) == 3084
     assert observe(3036) == 3036
     assert observe(3070) is None
     assert observe(3084, 3036) == 3084
+
+
+def test_single_disconnect_preserves_purchase_baseline():
+    s = MatchSession()
+    s.update(s.session_id, sample(3070), {})
+    s.first_offer_closed()
+    s.update(s.session_id, None, {})
+    for _ in range(2):
+        s.update(s.session_id, sample(3070, 1001, gold=180), {})
+    assert s.snapshot.purchased_after_first_offer

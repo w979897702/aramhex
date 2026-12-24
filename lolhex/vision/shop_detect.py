@@ -23,7 +23,7 @@ def covered(roi, masks):
     return area > roi.width * roi.height * .25
 
 
-def anchors(image, *, close_masked=False):
+def anchors(image, *, close_masked=False, already_open=False):
     """深色页签栏上的金色文字与同一高度的关闭叉，两个条件都需要满足。"""
     import cv2
     if image is None or image.size == 0 or image.ndim != 3 or image.shape[2] != 3:
@@ -55,7 +55,7 @@ def anchors(image, *, close_masked=False):
             return True
     # 右侧详情展开后可能刚好挡住关闭叉。页签仍在时不因自己的遮罩来回开关。
     if close_masked and any(has_tabs(y) for y in range(8, 128, 16)):
-        return None
+        return True if already_open else None
     return False
 
 
@@ -65,6 +65,16 @@ class ShopDetector:
         self._count = 0
         self._due = 0.
         self._target = None
+        self._unknown_since = None
+
+    def _observe_scan(self, detected, now):
+        if detected is not None:
+            self._unknown_since = None
+        elif self._unknown_since is None:
+            self._unknown_since = now
+        elif now - self._unknown_since >= 4:
+            self.open = False
+        return self.observe(detected)
 
     def observe(self, detected):
         if detected is None or bool(detected) == self.open:
@@ -81,7 +91,7 @@ class ShopDetector:
             self.__init__()
             return False
         if offer:
-            return self.observe(None)
+            return self._observe_scan(None, now)
         if now < self._due:
             return self.open
         self._due = now + .6
@@ -90,12 +100,14 @@ class ShopDetector:
             self._count = 0
         roi = shop_region(rect)
         masks = window.drawn_rects()
-        if covered(roi, masks):
-            return self.observe(None)
+        # grab 已按物理坐标涂黑浮窗。优先检查页签区是否仍然可见。
+        tabs = Rect(roi.left, roi.top, int(roi.width * .6), roi.height)
+        if covered(tabs, masks):
+            return self._observe_scan(None, now)
         try:
             right = any(r.right > roi.left + roi.width * .75 and r.left < roi.right
                         and r.bottom > roi.top and r.top < roi.bottom for r in masks)
-            detected = anchors(capture.grab(roi), close_masked=right)
+            detected = anchors(capture.grab(roi), close_masked=right, already_open=self.open)
         except Exception:
             detected = None
-        return self.observe(detected)
+        return self._observe_scan(detected, now)

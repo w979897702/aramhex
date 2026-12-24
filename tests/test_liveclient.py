@@ -38,10 +38,36 @@ def test_fixed_local_get_and_parse(monkeypatch):
             calls.append("关闭")
 
     monkeypatch.setattr(live, "HTTPSConnection", Connection)
-    sample = live.LiveClientPoller(None, None, None).read()
-    assert calls == [("GET", "/liveclientdata/allgamedata", {}), "关闭"]
+    poll = live.LiveClientPoller(None, None, None)
+    sample = poll.read()
+    assert poll.read() == sample
+    poll.close()
+    assert calls == [("GET", "/liveclientdata/allgamedata", {})] * 2 + ["关闭"]
     assert sample.items == (1001, 3003) and sample.gold == 121.5
     assert sample.level == 9 and sample.game_mode == "ARAM" and "本人" not in repr(sample)
+
+
+def test_keepalive_reconnect_once(monkeypatch):
+    from unittest.mock import Mock
+    from http.client import HTTPException
+    import pytest
+
+    connections = [Mock() for _ in range(3)]
+    for conn in connections:
+        conn.getresponse.return_value.status = 200
+        conn.getresponse.return_value.read.return_value = b"42"
+    new = Mock(side_effect=connections)
+    monkeypatch.setattr(live, "_local_connection", new)
+    session = live.LocalSession()
+    assert session.get(2999, "/") == 42
+    connections[0].request.side_effect = HTTPException()
+    assert session.get(2999, "/") == 42
+    connections[0].close.assert_called_once()
+    connections[1].request.side_effect = OSError()
+    connections[2].request.side_effect = OSError()
+    with pytest.raises(OSError):
+        session.get(2999, "/")
+    assert new.call_count == 3 and session.conn is None
 
 
 def test_invalid_or_ambiguous_sample():

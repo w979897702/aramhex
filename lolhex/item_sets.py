@@ -27,8 +27,8 @@ def build_item_sets(hero_id: str, hero_name: str, styles: HeroPlaystyles) -> lis
         if blocks:
             result.append({
                 "uid": f"{UID_PREFIX}{hero_id}-{key}", "title": f"【AramHex】{hero_name} · {name}",
-                "type": "custom", "map": "any", "mode": "any", "startedFrom": "blank",
-                "associatedChampions": [int(hero_id)], "associatedMaps": [],
+                "type": "custom", "map": "HA", "mode": "any", "startedFrom": "blank",
+                "associatedChampions": [int(hero_id)], "associatedMaps": [12],
                 "sortrank": MAX_SETS_PER_HERO - len(result), "blocks": blocks,
             })
 
@@ -55,6 +55,12 @@ def build_item_sets(hero_id: str, hero_name: str, styles: HeroPlaystyles) -> lis
     return result
 
 
+def imported_styles(hero_id, hero_name, styles):
+    """沿用实际写入时的排序、空块过滤和数量上限，特殊玩法键可包含分隔符。"""
+    prefix = f"{UID_PREFIX}{hero_id}-"
+    return {row["uid"][len(prefix):]: row["title"] for row in build_item_sets(hero_id, hero_name, styles)}
+
+
 def merge_item_sets(existing: dict, new_sets: list[dict], timestamp_ms: int | None = None) -> dict:
     """不原地修改客户端响应。无法确认列表结构时拒绝写回。"""
     if not isinstance(existing, dict) or not isinstance(existing.get("itemSets"), list):
@@ -74,3 +80,29 @@ def merge_item_sets(existing: dict, new_sets: list[dict], timestamp_ms: int | No
 
 def clear_item_sets(existing: dict, timestamp_ms: int | None = None) -> dict:
     return merge_item_sets(existing, [], timestamp_ms)
+
+
+def unchanged_player_sets(first, second):
+    """忽略客户端维护的时间戳，校验账号和玩家方案的完整内容、顺序。"""
+    return (first.get("accountId") == second.get("accountId")
+            and clear_item_sets(first, 0)["itemSets"] == clear_item_sets(second, 0)["itemSets"])
+
+
+def verify_item_sets(expected, actual):
+    """客户端可填充额外字段，助手方案只比较关联关系和实际出装。"""
+    if not unchanged_player_sets(expected, actual):
+        return False
+
+    def contents(data):
+        result = {}
+        for row in data["itemSets"]:
+            uid = row.get("uid", "")
+            if uid.startswith(UID_PREFIX):
+                if uid in result:
+                    raise ValueError("重复的助手配装")
+                blocks = [(block["type"], [(str(item["id"]), item["count"]) for item in block["items"]])
+                          for block in row["blocks"]]
+                result[uid] = (row["title"], row["associatedChampions"], row["associatedMaps"], blocks)
+        return result
+
+    return contents(expected) == contents(actual)

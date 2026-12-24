@@ -55,6 +55,32 @@ def test_default_mirrors_and_existing_config(tmp_path):
         assert resolve_update_mirrors(choices) == [MIRROR, "https://other.example/"]
 
 
+@pytest.mark.parametrize("extra", [{}, {"user_set": []}, {"user_set": ["auto_update"]}])
+def test_migrate_unmodified_direct_mirror_before_user_inference(tmp_path, extra):
+    path = tmp_path / "config.json"
+    data = dict(install_id="1234567890abcdef", auto_update=False, update_mirror="", **extra)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.update_mirror == "auto" and "update_mirror" not in s.user_set
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["update_mirror"] == "auto" and saved["install_id"] == data["install_id"]
+    assert "update_mirror" not in saved["user_set"]
+    if "user_set" in extra:
+        assert saved["user_set"] == extra["user_set"]
+    else:
+        assert "auto_update" in saved["user_set"]
+    assert Settings.load(path).update_mirror == "auto"
+
+
+@pytest.mark.parametrize("value", [None, "http://unsafe.example", "   "])
+def test_invalid_mirror_stays_direct_after_save(tmp_path, value):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(update_mirror=value, user_set=[])), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.update_mirror == "" and s.save(path)
+    assert Settings.load(path).update_mirror == ""
+
+
 @pytest.mark.parametrize("value, expected", [
     ("auto", "auto"), (" AUTO ", "auto"),
     ("", ""), ("  https://proxy.example  ", MIRROR), (MIRROR + "gh///", MIRROR + "gh/"),
@@ -65,7 +91,8 @@ def test_default_mirrors_and_existing_config(tmp_path):
 def test_update_settings(tmp_path, value, expected):
     assert normalize_update_mirror(value) == expected
     path = tmp_path / "config.json"
-    path.write_text(json.dumps(dict(auto_update=False, update_mirror=value)), encoding="utf-8")
+    data = dict(auto_update=False, update_mirror=value, user_set=["update_mirror"])
+    path.write_text(json.dumps(data), encoding="utf-8")
     s = Settings.load(path)
     assert not s.auto_update and s.update_mirror == expected
     assert s.save(path)
@@ -73,7 +100,7 @@ def test_update_settings(tmp_path, value, expected):
 
 
 @pytest.mark.parametrize("direct_ok", [True, False])
-def test_digest_preferred_and_sums_fallback(monkeypatch, direct_ok):
+def test_digest_preferred_and_sums_fallback(signed_metadata, monkeypatch, direct_ok):
     calls = []
     setup = dict(name=INFO["file"], digest="sha256:" + SHA, browser_download_url=INFO["url"])
     url = INFO["url"] + "/sums"
@@ -94,7 +121,7 @@ def test_digest_preferred_and_sums_fallback(monkeypatch, direct_ok):
     assert calls[1:] == [update.API, url] + ([] if direct_ok else [MIRROR + url])
 
 
-def test_api_unreachable_only_offers_patch_without_sha(monkeypatch, tmp_path):
+def test_api_unreachable_only_offers_patch_without_sha(signed_metadata, monkeypatch, tmp_path):
     def get(url, **kwargs):
         if url == MIRROR + RAW + "/manifest.json":
             return response({"version": VERSION})
@@ -110,7 +137,7 @@ def test_api_unreachable_only_offers_patch_without_sha(monkeypatch, tmp_path):
     assert not update.VERSION_MIRRORS
 
 
-def test_api_unreachable_auto_finds_full_installer(monkeypatch):
+def test_api_unreachable_auto_finds_full_installer(signed_metadata, monkeypatch):
     calls = []
     first, second, _ = DEFAULT_UPDATE_MIRRORS
     manifest = RAW + "/manifest.json"
@@ -131,7 +158,7 @@ def test_api_unreachable_auto_finds_full_installer(monkeypatch):
     assert info["url"] == RELEASE + "/" + INFO["file"] and info["sha256"] == SHA
 
 
-def test_direct_manifest_and_sums_avoid_accelerators(monkeypatch):
+def test_direct_manifest_and_sums_avoid_accelerators(signed_metadata, monkeypatch):
     def get(url, **kwargs):
         if url == update.API:
             raise requests.ConnectionError("接口离线")
@@ -177,7 +204,7 @@ def test_auto_patch_sources_and_manifest_order():
     assert patch.sources_for(VERSION, "") == patch.manifest_sources(VERSION, "") == direct
 
 
-def test_auto_patch_recovers_at_second_node(tmp_path, monkeypatch):
+def test_auto_patch_recovers_at_second_node(signed_metadata, tmp_path, monkeypatch):
     calls = []
     second = DEFAULT_UPDATE_MIRRORS[1] + RAW + "-v" + VERSION
     manifest = dict(schema_version=1, version=VERSION, files={patch.EXE: dict(size=len(BODY), sha256=SHA)},
@@ -224,7 +251,7 @@ def test_installer_fallback_and_sha(monkeypatch, tmp_path, failure):
 
 @pytest.mark.source
 @pytest.mark.parametrize("direct_manifest", [True, False])
-def test_patch_manifest_direct_files_accelerated(tmp_path, monkeypatch, direct_manifest):
+def test_patch_manifest_direct_files_accelerated(signed_metadata, tmp_path, monkeypatch, direct_manifest):
     monkeypatch.setattr(official, "updatable", lambda: True)
     direct = [RAW + "-v" + VERSION, RAW]
     proxies = [MIRROR + url for url in direct]
@@ -360,8 +387,10 @@ def test_settings_controls(window):
     combo, editor = window.set_update_mirror, window.set_update_mirror_custom
     assert combo.currentData() == "auto" and editor.isHidden()
     assert [combo.itemData(i) for i in range(combo.count())] == ["auto", *DEFAULT_UPDATE_MIRRORS, "", "custom"]
+    assert "签名验证" in combo.toolTip() and "缺签" in combo.toolTip() and "自动拒绝" in combo.toolTip()
     assert "第三方" in combo.toolTip() and "仅填写可信 HTTPS 加速前缀" in editor.toolTip()
     window.set_auto_update.click()
+    assert "update_mirror" not in Settings.load().user_set
     for value in (*DEFAULT_UPDATE_MIRRORS, ""):
         combo.setCurrentIndex(combo.findData(value))
         assert editor.isHidden() and Settings.load().update_mirror == value
@@ -376,6 +405,15 @@ def test_settings_controls(window):
     assert not saved.auto_update and saved.update_mirror == editor.text() == "https://another.example/"
     combo.setCurrentIndex(0)
     assert editor.isHidden() and Settings.load().update_mirror == "auto"
+
+
+def test_select_direct_mirror_persists_across_restart(window):
+    combo = window.set_update_mirror
+    combo.setCurrentIndex(combo.findData(""))
+    saved = Settings.load()
+    assert saved.update_mirror == "" and "update_mirror" in saved.user_set
+    window.set_auto_update.click()
+    assert Settings.load().update_mirror == ""
 
 
 def test_check_to_download_then_confirm_in_lobby(window, tmp_path, monkeypatch):

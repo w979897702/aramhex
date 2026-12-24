@@ -59,7 +59,7 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\pip install -r requirements-build.txt
+.venv\Scripts\pip install --no-deps -r requirements-build.txt
 .venv\Scripts\python scripts\update_data.py          # 更新内置数据
 pwsh -NoProfile -File packaging\build.ps1
 ```
@@ -171,3 +171,12 @@ pwsh -NoProfile -File packaging\package.ps1 -Dist <正式程序目录> -Version 
   - 统计数据：数据仓库每次更新打 tag `data-v<序号>`（`latest.json` 的 `seq`）；助手按"下一个序号"试探。
 - jsDelivr 单个文件不能超过 20MB，整个分支或 tag 不能超过 150MB；`.exe` 文件会被拒绝（403），所以增量更新文件都另存一份 `.gz`。
 - 完整安装包（86MB）放不进 jsDelivr，只能从 GitHub 下载，或者手动下载。
+
+### 自有发行版预演与签名
+
+在干净的 Windows Python 3.13 环境使用 `pip install --no-deps -r requirements-build.txt`。已列出间接依赖，防止 RapidOCR 自动拉入桌面版 OpenCV 与 headless 同时安装。安装后先跑测试和打包自检。
+
+- `pwsh -File packaging/publish_release.ps1 -DryRun` 使用内存临时密钥验证流程，不要求工作树干净，预演产物的签名不可用于发布。发布脚本将安装包、便携包和校验和按版本隔离在 `build/release/v<版本>/`，单独运行 `build.ps1` 仍默认输出到 `build/release/`。
+- 正式签名由 CPython 附带的 OpenSSL 3 完成。仅在发布机设置环境变量 `ARAMHEX_SIGNING_KEY` 或用户目录下的 `.aramhex/signing.key`，内容为 32 字节随机种子的 64 位十六进制编码。禁止在仓库中保存私钥。在安全环境运行 `python packaging/sign_release.py --public` 导出公钥条目，审核后加入 `lolhex/update_signatures.py`。轮换前先用旧钥发布含新旧公钥的客户端，再切换签名。公钥表为空时禁止正式发布。
+- 确保干净提交、版本递增、origin 指向自有仓库。正式发布使用 `pwsh -File packaging/publish_release.ps1 -Publish`。先签名和核验草稿附件，再原子推送无父提交的 updates 分支和版本标签，最后公开草稿。若中断，保持同一源码提交重跑。标签已推送时会核对远端签名、版本、源码和草稿摘要再补发，禁止覆盖已有正式版。旧标签仍保留各自版本的文件。
+- 仓库默认工作流只检查。启用发布工作流时使用 `packaging/release.workflow.yml` 模板，配置同名 Actions Secret，并限制发布权限。

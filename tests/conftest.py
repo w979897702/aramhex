@@ -197,3 +197,24 @@ def registry(monkeypatch):
     monkeypatch.setattr(autostart, "is_enabled", lambda: reg["on"])
     monkeypatch.setattr(autostart, "set_enabled", set_enabled)
     return reg
+
+@pytest.fixture
+def signed_metadata(monkeypatch):
+    """旧的传输测试服务器只提供正文，补充临时签名，保持其 HTTP 请求序列。"""
+    import runpy
+    import secrets
+    from types import SimpleNamespace
+    from lolhex import update_signatures as signatures
+
+    tool = runpy.run_path(str(ROOT / "packaging/sign_release.py"))
+    seed = secrets.token_bytes(32)
+    keys = tool["keyring"](seed)
+    monkeypatch.setattr(signatures, "PUBLIC_KEYS", keys)
+    authenticate = signatures.authenticate
+
+    def signed(response, url, get, timeout, **kwargs):
+        content = tool["make_sidecar"](response.content, seed, keys, kwargs["purpose"])
+        sidecar = SimpleNamespace(status_code=200, content=content, raise_for_status=lambda: None)
+        authenticate(response, url, lambda *a, **kw: sidecar, timeout, **kwargs)
+
+    monkeypatch.setattr(signatures, "authenticate", signed)

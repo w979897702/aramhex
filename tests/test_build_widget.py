@@ -22,19 +22,26 @@ def test_shared_tabs_and_tooltips(store, tmp_path):
             view.render(styles)
             view.show()
         app.processEvents()
+        assert "#9a6b00" in main.summary.styleSheet()
+        main._pixmaps["过期"] = object()
+        main._icon_version = -100
+        main.render(styles)
+        assert "过期" not in main._pixmaps
         assert main.tabs.count() == 4 and main.tabs.currentIndex() == 1
         assert "热 30.0%" in main.tabs.tabText(1)
         assert any("主 E" in w.text() for w in main.findChildren(QLabel))
-        previous = main.scroll.widget()
+        assert main.scroll is None and "#dceaff" in main.tabs.styleSheet()
+        assert not overlay.all_styles.isHidden() and "特殊" in overlay.style_buttons[3].accessibleName()
+        previous = main.content
         main.render(styles, owned_items={3089}, suggested_style="AD")
-        assert main.scroll.widget() is previous and not main.suggestion.isHidden()
+        assert main.content is previous and not main.suggestion.isHidden()
         label = next(w for w, item, kind in main._icons if item.id == 3089)
         assert "3500" in label.toolTip() and "法术强度" in label.toolTip()
         assert not label.mark.isHidden() and "✓ 已拥有" in label.toolTip()
         overlay.render(styles, "AP", suggested_style="AD")
         tall = overlay.scroll.maximumHeight()
         overlay.tabs.setCurrentIndex(3)
-        assert not overlay.suggestion.isHidden()
+        assert overlay.suggestion.isHidden()
         assert overlay.scroll.maximumHeight() < tall
         overlay.tabs.setCurrentIndex(1)
         assert overlay.scroll.maximumHeight() == tall and not overlay.suggestion.isHidden()
@@ -54,6 +61,40 @@ def test_shared_tabs_and_tooltips(store, tmp_path):
             view.close()
             view.deleteLater()
         app.processEvents()
+        engine.stop()
+
+
+def test_compact_gold_and_cached_icons(tmp_path, store, monkeypatch):
+    import pytest
+    from PySide6.QtGui import QPixmap
+    from lolhex.data.playstyles import HeroPlaystyles, ItemEntry, PlaystyleBuild
+    app = QApplication.instance() or QApplication([])
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    path = str(tmp_path / "icon.png")
+    pix = QPixmap(32, 32)
+    pix.fill()
+    assert pix.save(path)
+    monkeypatch.setattr(engine.icons, "external", lambda *a: path)
+    widget = BuildWidget(engine, compact=True)
+    build = PlaystyleBuild("ap", "法术流", .532, .21, core=(ItemEntry(3031, "无尽", price=3000),))
+    styles = HeroPlaystyles("17", "teemo", "ap", (build,))
+    try:
+        widget.render(styles, gold=3000, live_connected=True)
+        assert widget.tabs.tabText(0) == "法术流 53%"
+        assert "热度" in widget.summary.text() and "3000" in widget.summary.text()
+        icon = widget._icons[0][0]
+        assert "金币足够" in icon.toolTip() and "#f6ce66" in icon.styleSheet()
+        assert len(widget._pixmaps) == 1 and not icon.dot.isHidden() and "2px solid" in icon.styleSheet()
+        monkeypatch.setattr("lolhex.ui.build_widget.QPixmap", lambda *_: pytest.fail("不应重复解码图标"))
+        widget.render(styles, owned_items=(3031,), gold=3000, live_connected=True)
+        assert "金币足够" not in icon.toolTip() and "已拥有" in icon.toolTip()
+        widget.render(styles, gold=2999, live_connected=True)
+        assert "金币足够" not in icon.toolTip() and "还差 1 金币" in icon.toolTip() and icon.dot.isHidden()
+        assert "还差 1" in widget.summary.text() and "按全价估算" in widget.summary.text()
+        widget.render(styles, gold=4000)
+        assert "金币" not in widget.summary.text() and "金币足够" not in icon.toolTip()
+    finally:
+        widget.close()
         engine.stop()
 
 
@@ -92,5 +133,52 @@ def test_hubris_alias_ownership_and_early_hint(tmp_path, store):
     finally:
         widget.close()
         widget.deleteLater()
+        app.processEvents()
+        engine.stop()
+
+
+def test_main_build_row_geometry_in_small_window(store, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtWidgets import QScrollArea, QWidget
+    from lolhex.ui.mainwindow import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    data = documents()
+    styles = parse_hero(data["heroes/teemo.json"], special=data["special-plays/teemo.json"])
+    monkeypatch.setattr(store.playstyles, "get", lambda hid: styles)
+    window = MainWindow(engine, SimpleNamespace(set_visible=lambda *_: None))
+    window.timer.stop()
+    try:
+        window.show()
+        engine._set(phase="ingame", hero_id="17")
+        window.refresh()
+        window.tab_hero.setText("<br>".join(["长攻略"] * 60))
+        build = window.build_widget
+        assert build.findChild(QScrollArea) is None
+        for height in (820, 526):
+            window.resize(700, height)
+            build.tabs.setCurrentIndex(3)
+            app.processEvents()
+            build.tabs.setCurrentIndex(1)
+            for _ in range(3):
+                app.processEvents()
+            rows = build.content.findChildren(QWidget, "buildRow")
+            assert len(rows) == 6 and window.tabs.widget(0).verticalScrollBar().maximum() > 0
+            previous = -1
+            for row in rows:
+                rect = QRect(row.mapTo(build, QPoint()), row.size())
+                assert row.isVisible() and build.rect().contains(rect)
+                assert rect.top() > previous + 3
+                for child in row.findChildren(QLabel):
+                    if child.isVisible():
+                        assert rect.contains(QRect(child.mapTo(build, QPoint()), child.size()))
+                previous = rect.bottom()
+            assert all(label.height() >= 32 for label, _, _ in build._icons)
+            assert window.tab_hero.y() > build.geometry().bottom()
+    finally:
+        window.hide()
+        window.deleteLater()
         app.processEvents()
         engine.stop()

@@ -180,6 +180,26 @@ def _cards(slots) -> str:
     return "四张" if len(slots) == 4 else "三张"
 
 
+def decorate_synergies(evaluation, styles, owned):
+    """仅装饰展示快照，不改评分、建议或卡片顺序。"""
+    from .item_rules import AUGMENT_ITEMS
+    for card in (evaluation or {}).get("slots", ()):
+        aid = str(card.get("augment_id") or "")
+        if not aid:
+            continue
+        name = card.get("name")
+        matches = []
+        for special in getattr(styles, "specials", ()):
+            if name in special.required_augments:
+                matches.append(("必备", special.key, special.name))
+            elif name in special.priority_augments:
+                matches.append(("优先", special.key, special.name))
+        if matches:
+            card["special_matches"] = sorted(matches, key=lambda row: row[0] != "必备")
+        if aid in AUGMENT_ITEMS and not AUGMENT_ITEMS[aid].isdisjoint(owned):
+            card["item_synergy"] = True
+
+
 def decorate_destiny(evaluation, active, first_legendary, styles=None):
     """仅改界面快照中命运之武器的提示，统计得分及引擎缓存保持原样。"""
     from .item_rules import base_item

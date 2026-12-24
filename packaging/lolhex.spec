@@ -35,6 +35,8 @@ a = Analysis(
                    "lolhex.ui.mainwindow", "lolhex.ui.autostart",
                    "PySide6.QtNetwork"] + official,
     excludes=["tkinter", "matplotlib", "IPython", "pytest"],
+    # 业务代码按模块放进 _internal/lolhex，增量只传变更的字节码。
+    module_collection_mode={"lolhex": "pyc"},
     noarchive=False,
 )
 check_binary_sources(a.binaries, [sys.prefix, sys.base_prefix, os.environ["SystemRoot"], Path(SPEC).parent.parent])
@@ -50,6 +52,12 @@ DROP_BINARIES = ("opencv_videoio_ffmpeg", "opengl32sw.dll", "PIL/_avif.", "platf
 
 def _keep(entry):
     name = entry[0].replace("\\", "/")
+    # 仅随当前 CPU 版清理独立 C 接口。Python OCR 使用自带推理引擎的 pybind11 扩展。
+    if name == "onnxruntime/capi/onnxruntime.dll":
+        from importlib.metadata import version
+        return version("onnxruntime") != "1.30.0"
+    if name.startswith(("certifi/", "rapidocr/")) and name.endswith((".pyi", "/py.typed", "/.gitkeep")):
+        return False  # 仅供静态类型检查
     return not any(k in name for k in DROP_BINARIES) and not name.startswith("PySide6/translations/")
 
 
@@ -59,6 +67,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
+    append_pkg=False,  # 第三方库单独存档，版本资源变化只重发小型启动器
     name="AramHex",
     console=False,
     icon="lolhex.ico",

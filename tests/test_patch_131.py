@@ -114,14 +114,13 @@ def test_speed_ranking_prefers_the_official_site(monkeypatch, official, picked):
         def __init__(self, **k):
             pass
 
-        def __enter__(self):
-            return self
+        def shutdown(self, **kwargs):
+            pass
 
-        def __exit__(self, *a):
-            return False
-
-        def map(self, fn, items):
-            return [speeds[i] * 1024.0 for i in items]
+        def submit(self, fn, item):
+            result = concurrent.futures.Future()
+            result.set_result(speeds[item] * 1024.0)
+            return result
     import concurrent.futures
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", Pool)
     order = patch.rank_by_speed(list(speeds), "a.exe", prefer=["https://site.example"])

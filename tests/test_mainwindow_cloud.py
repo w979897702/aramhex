@@ -235,7 +235,7 @@ def _panel_alpha(ov):
 
 
 def test_panel_bg_button_cycles_and_saves(mw):
-    """1.2.0：详情右下角「背景」按钮，点一下换下一档：透明（1.1.9，几乎透明）→ 半透明 → 不透明，
+    """1.2.0：详情右下角「背景」按钮，点一下换下一档：通透（约72%）→ 深色 → 纯黑，
     马上生效并写进设置文件；设置页没有这一项。三选一标签的底色不变。"""
     from PySide6.QtWidgets import QLabel
     from lolhex.config import Settings
@@ -244,18 +244,18 @@ def test_panel_bg_button_cycles_and_saves(mw):
     ov = w.overlay
     btn = ov.panel.bg_btn
     assert not hasattr(w, "set_bg") and not any("底色" in l.text() or "背景" in l.text() for l in w.findChildren(QLabel))
-    assert s.overlay_bg == "standard" and btn.text() == "背景：透明" and not btn.isHidden()
-    assert ov.panel.PANEL_BG["standard"] == "#101318ee" and _panel_alpha(ov) == 0x10  # 1.1.9 原样
+    assert s.overlay_bg == "standard" and btn.text() == "背景：通透" and not btn.isHidden()
+    assert ov.panel.PANEL_BG["standard"] == "#b8111721" and _panel_alpha(ov) == 0xb8
     btn.click()
-    assert s.overlay_bg == "dark" and btn.text() == "背景：半透明" and 150 <= _panel_alpha(ov) < 255
+    assert s.overlay_bg == "dark" and btn.text() == "背景：深色" and 150 <= _panel_alpha(ov) < 255
     assert Settings.load(home / "config.json").overlay_bg == "dark" and "overlay_bg" in s.user_set
     btn.click()
-    assert s.overlay_bg == "solid" and btn.text() == "背景：不透明" and _panel_alpha(ov) == 255
+    assert s.overlay_bg == "solid" and btn.text() == "背景：纯黑" and _panel_alpha(ov) == 255
     assert not hasattr(ov.badges, "bg_level") and overlay.HINT_BG.alpha() == 170
     w.set_badge.setCurrentIndex(1 - w.set_badge.currentIndex())  # 改设置页别的项不碰详情的背景
     assert s.overlay_bg == "solid" and _panel_alpha(ov) == 255
     btn.click()
-    assert s.overlay_bg == "standard" and btn.text() == "背景：透明" and _panel_alpha(ov) == 0x10
+    assert s.overlay_bg == "standard" and btn.text() == "背景：通透" and _panel_alpha(ov) == 0xb8
     assert Settings.load(home / "config.json").overlay_bg == "standard"
 
 
@@ -266,16 +266,16 @@ def test_cloud_sets_bg_default_but_cannot_force(mw, monkeypatch):
     cfg = cloud._merge({"settings": [{"id": "bg", "defaults": {"overlay_bg": "dark"}}]})
     monkeypatch.setattr(cloud, "get", lambda: cfg)
     w._apply_cloud_settings(cfg)
-    assert s.overlay_bg == "dark" and btn.text() == "背景：半透明" and 150 <= _panel_alpha(w.overlay) < 255
+    assert s.overlay_bg == "dark" and btn.text() == "背景：深色" and 150 <= _panel_alpha(w.overlay) < 255
     btn.click()
     btn.click()  # 玩家自己点回透明：以后云控改默认值不碰
     cfg = cloud._merge({"settings": [{"id": "bg", "defaults": {"overlay_bg": "solid"}, "force": {"overlay_bg": "solid"}}]})
     w._apply_cloud_settings(cfg)
-    assert s.overlay_bg == "standard" and "overlay_bg" not in s.forced and btn.text() == "背景：透明"
+    assert s.overlay_bg == "standard" and "overlay_bg" not in s.forced and btn.text() == "背景：通透"
 
 
 def test_bg_feature_switch_hides_button(mw, monkeypatch):
-    """云控 features.overlay_bg=false 退回 1.1.9：详情里不显示「背景」按钮，按透明画；
+    """云控 features.overlay_bg=false 详情里不显示「背景」按钮，按通透画；
     玩家选的留着，开关打开后接着用。"""
     from lolhex.config import Settings
     w, s, _, cloud, home = mw
@@ -286,9 +286,9 @@ def test_bg_feature_switch_hides_button(mw, monkeypatch):
     off = cloud._merge({"features": {"overlay_bg": False}})
     monkeypatch.setattr(cloud, "get", lambda: off)
     w._apply_cloud(off)
-    assert btn.isHidden() and _panel_alpha(w.overlay) == 0x10
+    assert btn.isHidden() and _panel_alpha(w.overlay) == 0xb8
     w.set_badge.setCurrentIndex(1 - w.set_badge.currentIndex())  # 改别的设置也不把背景变回不透明
-    assert _panel_alpha(w.overlay) == 0x10
+    assert _panel_alpha(w.overlay) == 0xb8
     assert s.overlay_bg == "solid" and Settings.load(home / "config.json").overlay_bg == "solid"
     on = cloud._merge({})
     monkeypatch.setattr(cloud, "get", lambda: on)

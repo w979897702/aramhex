@@ -136,7 +136,7 @@ def main(argv=None) -> int:
 
     from .ui.overlay import run
     try:
-        code = run(lambda: Engine(settings), minimized=args.minimized)
+        code = run(lambda: Engine(settings, defer_dataset=True), minimized=args.minimized)
     except KeyboardInterrupt:
         code = 0
     # 界面已关：直接结束进程，不等后台线程收尾（卡住时会占着程序文件，导致更新替换失败）

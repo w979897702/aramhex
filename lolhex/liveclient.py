@@ -6,43 +6,80 @@ import logging
 import math
 import ssl
 from dataclasses import dataclass
-from http.client import HTTPSConnection
+from functools import cache
+from http.client import HTTPException, HTTPSConnection
 
 
 @dataclass(frozen=True, slots=True)
 class LiveSnapshot:
     hero_name: str
     game_time: float
-    gold: float
+    gold: float | None
     level: int
     is_dead: bool
     items: tuple[int, ...]
     game_mode: str
 
 
+@cache
+def _loopback_context():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 def _local_connection(port):
     """只访问回环接口，独立 TLS 上下文，不使用代理、不跟随跳转。"""
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("本机端口无效")
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    return HTTPSConnection("127.0.0.1", port, timeout=.8, context=context)
+    return HTTPSConnection("127.0.0.1", port, timeout=.8, context=_loopback_context())
+
+
+class LocalSession:
+    """单线程复用回环连接，切换端口、异常或停用时立即丢弃。"""
+    conn = None
+    port = None
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def get(self, port, path, headers=None):
+        if self.conn is not None and self.port == port:
+            try:
+                return self._get(path, headers)
+            except (OSError, HTTPException):
+                # 空闲连接可能已被对端关闭。只对复用连接上的只读请求重连一次。
+                pass
+        else:
+            self.close()
+        self.conn = _local_connection(port)
+        self.port = port
+        return self._get(path, headers)
+
+    def _get(self, path, headers):
+        try:
+            self.conn.request("GET", path, headers=headers or {})
+            response = self.conn.getresponse()
+            if response.status != 200:
+                raise ValueError("本机接口未就绪")
+            body = response.read(2_097_153)
+            if len(body) > 2_097_152:
+                raise ValueError("本机响应过大")
+            return json.loads(body)
+        except Exception:
+            self.close()
+            raise
 
 
 def _local_get(port, path, headers=None):
-    conn = _local_connection(port)
+    session = LocalSession()
     try:
-        conn.request("GET", path, headers=headers or {})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError("本机接口未就绪")
-        body = response.read(2_097_153)
-        if len(body) > 2_097_152:
-            raise ValueError("本机响应过大")
-        return json.loads(body)
+        return session.get(port, path, headers)
     finally:
-        conn.close()
+        session.close()
 
 
 def _finite(value):
@@ -71,7 +108,7 @@ def parse_live(data) -> LiveSnapshot | None:
     champ = mine.get("rawChampionName") or mine.get("championName")
     gold, level, at = active.get("currentGold"), active.get("level", mine.get("level")), game.get("gameTime")
     items, dead = mine.get("items"), mine.get("isDead")
-    if (not isinstance(champ, str) or not champ or not _finite(gold) or not _finite(at)
+    if (not isinstance(champ, str) or not champ or (gold is not None and not _finite(gold)) or not _finite(at)
             or type(level) is not int or not 0 <= level <= 100 or type(dead) is not bool
             or not isinstance(items, list) or len(items) > 32):
         return None
@@ -83,7 +120,7 @@ def parse_live(data) -> LiveSnapshot | None:
         if type(iid) is not int or type(slot) is not int or not 0 <= slot < 32 or not 0 < iid < 10**7:
             return None
         slots.append((slot, iid))
-    return LiveSnapshot(champ[:120], float(at), float(gold), level, dead,
+    return LiveSnapshot(champ[:120], float(at), float(gold) if gold is not None else None, level, dead,
                         tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32])
 
 
@@ -94,15 +131,21 @@ class LiveClientPoller:
     def __init__(self, context, publish, stop):
         self.context, self.publish, self.stop = context, publish, stop
         self.delay = self.interval
+        self.session = LocalSession()
+
+    def close(self):
+        self.session.close()
 
     def read(self):
-        return parse_live(_local_get(2999, "/liveclientdata/allgamedata"))
+        return parse_live(self.session.get(2999, "/liveclientdata/allgamedata"))
 
     def step(self):
         if self.stop.is_set():
+            self.close()
             return self.interval
         epoch = self.context()
         if epoch is None:
+            self.close()
             self.delay = self.interval
             return .3
         try:
@@ -110,6 +153,8 @@ class LiveClientPoller:
         except Exception:
             # 异常对象可能含有请求信息，不传给日志系统。
             result = None
+        if result is None:
+            self.close()
         if not self.stop.is_set():
             self.publish(epoch, result)
         self.delay = self.interval if result is not None else min(3., self.delay * 2)
@@ -124,3 +169,4 @@ class LiveClientPoller:
                 logging.getLogger(__name__).debug("本机数据发布失败，稍后重试")
                 delay = 3.
             self.stop.wait(delay)
+        self.close()

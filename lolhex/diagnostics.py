@@ -12,6 +12,57 @@ log = logging.getLogger(__name__)
 _STARTED = time.monotonic()
 
 
+def health_status(snap, settings):
+    """只返回固定文案。灰色表示待机、关闭或配置项，不用连通性推断窗口模式。"""
+    from .config import DEFAULT_UPDATE_MIRRORS, UPDATE_MIRROR_AUTO
+    active = snap.get("phase") == "ingame"
+    blank = snap.get("vision", {}).get("blank")
+    client = snap.get("lcu_status", "not_running")
+    lcu = {"permission_denied": "权限不足，请检查与客户端的运行权限是否一致",
+           "api_error": "接口暂不可用", "connected": "已连接",
+           "disabled": "已关闭"}.get(client, "未检测到客户端")
+    live = snap.get("live_connected")
+    match_enabled = settings.match_data_enabled
+    status = snap.get("item_set_status")
+    mine = snap.get("actual_hero_id") or (snap.get("champ_select") or {}).get("mine") or snap.get("hero_id")
+    imported = status and status[0] == mine
+    ok = bool(imported and status[1].startswith("已导入"))
+    mirror = settings.update_mirror
+    route = ("自动加速" if mirror == UPDATE_MIRROR_AUTO else "直连 GitHub" if not mirror else
+             f"线路 {DEFAULT_UPDATE_MIRRORS.index(mirror)+1}" if mirror in DEFAULT_UPDATE_MIRRORS else "自定义加速")
+    return [
+        ("窗口模式", "画面全黑，请检查无边框或窗口模式" if active and blank else
+         "窗口截图可用" if active and blank is False else "等待画面检测" if active else "等待游戏窗口",
+         not blank if active and blank is not None else None),
+        ("LCU", lcu, True if client == "connected" else False if client in ("api_error", "permission_denied") else None),
+        ("2999", "已关闭" if not match_enabled else "待机" if not active else "已连接" if live else "等待局内数据",
+         bool(live) if active and match_enabled else None),
+        ("配装", ("已导入" if ok else "导入未确认") if imported else
+         "等待选人" if settings.item_set_auto_import and settings.client_data_enabled else "自动导入已关闭",
+         ok if imported else None),
+        ("更新", route, None),
+    ]
+
+
+def diagnostic_summary(snap, settings):
+    from . import __version__, logupload
+    rows = [f"AramHex {__version__}", f"系统 Windows {windows_release()}"]
+    rows.extend(f"{name}  {desc}" for name, desc, _ in health_status(snap, settings))
+    rows.append(resource_summary())
+    return logupload.redact("\n".join(rows))
+
+
+def export_diagnostics(path, home, snap, settings):
+    """手动保存到本地，仅写入两个经过脱敏的文本条目。"""
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from .logupload import local_diagnostic_log
+    summary = diagnostic_summary(snap, settings)
+    events = local_diagnostic_log(home)
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("诊断摘要.txt", summary)
+        archive.writestr("运行日志.txt", events)
+
+
 def runtime_context(settings) -> None:
     memory = "unknown"
     if os.name == "nt":
@@ -19,13 +70,14 @@ def runtime_context(settings) -> None:
         if status:
             memory = f"{status[0]}/{status[1]}MB"
     log.info("运行环境：系统=%s %s CPU=%s 逻辑核=%s 大小核=%s 可用/总内存=%s 识别语言=%s 速度=%s 标题间隔=%s毫秒 启动扫描间隔=%s秒",
-             platform.system(), platform.release(), cpu_name(), os.cpu_count(), core_classes() or "unknown", memory,
+             "Windows" if os.name == "nt" else sys.platform, windows_release(), cpu_name(),
+             os.cpu_count(), core_classes() or "unknown", memory,
              settings.game_lang, settings.speed, settings.scan_interval_ms, settings.bootstrap_interval_s)
 
 
 def cpu_name() -> str:
     """日志里的 CPU 型号：注册表读到的型号，读不到用 platform 的描述，再没有写 unknown。"""
-    return cpu_model() or platform.processor() or "unknown"
+    return cpu_model() or (platform.processor() if os.name != "nt" else "") or "unknown"
 
 
 def cpu_model() -> str:

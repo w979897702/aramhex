@@ -1,6 +1,7 @@
 """单局状态仅在引擎锁内推进，只向界面发布不可变摘要。"""
 from collections import Counter
 from dataclasses import dataclass, replace
+from time import monotonic
 from uuid import uuid4
 
 from .item_rules import base_item, legendary_items, suggest
@@ -10,7 +11,7 @@ from .item_rules import base_item, legendary_items, suggest
 class MatchSnapshot:
     session_id: str
     owned_items: tuple[int, ...] = ()
-    gold: float = 0.
+    gold: float | None = None
     is_dead: bool = False
     game_time: float = 0.
     level: int = 0
@@ -36,6 +37,7 @@ class MatchSession:
         self._pending = Counter()
         self._suggestion = None
         self._last_dead = None
+        self._last_live = 0.
 
     def first_offer_closed(self):
         if not self._first_closed:
@@ -47,18 +49,30 @@ class MatchSession:
         self.snapshot = replace(self.snapshot, lcu_connected=connected)
         return self.snapshot
 
-    def update(self, session_id, sample, metadata, styles=None, active=None):
+    def hero_changed(self):
+        """更正英雄不代表另开一局。丢弃旧流派建议，下一批装备样本重新确认。"""
+        self._suggestion = None
+        self.snapshot = replace(self.snapshot, suggested_style=None)
+        return self.snapshot
+
+    def update(self, session_id, sample, metadata, styles=None, active=None, *, disabled=False):
         if session_id != self.session_id:
             return self.snapshot
         prev = self.snapshot
         if sample is None:
             self._pending = Counter()
             self._suggestion = None
+            if not disabled and prev.live_connected and monotonic() - self._last_live <= 2:
+                # 单次断流仍保留背包和阵亡状态。连续断流、长时间未刷新或关闭开关则立即清理。
+                self.snapshot = replace(prev, live_connected=False, suggested_style=None)
+                return self.snapshot
             self._baseline = None
             self._last_dead = None
-            self.snapshot = MatchSnapshot(self.session_id, death_event_seq=prev.death_event_seq,
+            self.snapshot = MatchSnapshot(self.session_id, game_mode=prev.game_mode,
+                                          death_event_seq=prev.death_event_seq,
                                           purchased_after_first_offer=prev.purchased_after_first_offer)
             return self.snapshot
+        self._last_live = monotonic()
         purchased = prev.purchased_after_first_offer
         if self._first_closed and not purchased:
             inventory = Counter(sample.items)
@@ -66,7 +80,14 @@ class MatchSession:
                 # 首卡结束时尚未连上，第一帧只能建立基线。
                 self._baseline = inventory
             added = inventory - self._baseline
-            purchased = bool(self._pending & added)
+            stable = self._pending & added
+            if stable:
+                build = styles.select(active) if styles else None
+                core = {base_item(i.id) for i in getattr(build, "core", ())}
+                starter = {base_item(i.id) for i in getattr(build, "starter", ())} - {1001, 2003}
+                bought = {base_item(i) for i in stable}
+                ready = bool(starter & bought and starter <= {base_item(i) for i in inventory})
+                purchased = sample.gold is None or sample.gold < 300 or bool(core & bought) or ready
             self._pending = added
         deaths = prev.death_event_seq + int(self._last_dead is False and sample.is_dead)
         self._last_dead = sample.is_dead
@@ -80,7 +101,7 @@ class MatchSession:
         self._suggestion = candidate
         self.snapshot = MatchSnapshot(
             self.session_id, owned_items=sample.items, gold=sample.gold, is_dead=sample.is_dead,
-            game_time=sample.game_time, level=sample.level, game_mode=sample.game_mode,
+            game_time=sample.game_time, level=sample.level, game_mode=sample.game_mode or prev.game_mode,
             purchased_after_first_offer=purchased, death_event_seq=deaths, suggested_style=confirmed,
             first_legendary=self._first_legendary, live_connected=True)
         return self.snapshot

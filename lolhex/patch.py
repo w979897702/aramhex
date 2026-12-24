@@ -41,7 +41,7 @@ from urllib.parse import unquote
 
 import requests
 
-from . import GITHUB_REPO, cloud, official
+from . import GITHUB_REPO, cloud, official, update_signatures
 from .config import UpdateMirror, program_dir, resolve_update_mirrors
 
 log = logging.getLogger(__name__)
@@ -178,7 +178,7 @@ VC_RUNTIME = {f"_internal/{n}" for n in ("msvcp140.dll", "msvcp140_1.dll", "msvc
 # 1.3.0 官方包新增，和 cv2/config-3.py 逐字节相同（固定 OpenCV 实际读哪一份配置）。
 # 1.2.0 按清单的 patchable 判断，列进去老版本就能增量拿到
 CV2_PIN = "_internal/cv2/config-3.13.py"
-_CODE = (".dll", ".pyd", ".exe", ".py", ".pyc", ".zip", ".pth")
+_CODE = (".dll", ".pyd", ".exe", ".py", ".pyc", ".zip", ".pth", ".pkg")
 
 
 # 程序目录顶层的协议和第三方声明（安装版、便携版都带）。1.3.1 改了 NOTICE.md：不列进来，
@@ -189,7 +189,7 @@ TEXT_FILES = {"NOTICE.md", "LICENSE"}
 def is_patchable(rel: str) -> bool:
     # 第三方库的 *.dist-info/ 是安装记录（RECORD 等），每次重新 pip install 内容都会变，但不影响运行；
     # 一共只有约 0.3MB，也放进增量更新，免得因为它们就要重下完整安装包
-    return (rel == PATCHABLE_PREFIXES[0] or rel == PATCHABLE_PREFIXES[1] or rel.startswith(PATCHABLE_PREFIXES[2])
+    return (rel == "AramHex.pkg" or rel == PATCHABLE_PREFIXES[0] or rel == PATCHABLE_PREFIXES[1] or rel.startswith(PATCHABLE_PREFIXES[2])
             or ".dist-info/" in rel or rel.lower() in VC_RUNTIME or rel == CV2_PIN or rel in TEXT_FILES)
 
 
@@ -254,10 +254,16 @@ def check_manifest(m: dict, version: str) -> dict:
 def fetch_manifest(version: str, sources=SOURCES, timeout: float = 15) -> tuple[dict, str]:
     """依次试每个地址，返回 (清单, 地址)。版本对不上（如 jsDelivr 缓存还是旧的）就换下一个。"""
     errors = []
+    github = _github_sources(version)
+    accelerated = any(base not in github for base in sources)
     for base in sources:
         try:
-            r = cloud.get_update(f"{base}/manifest.json", timeout=timeout)
+            direct = base in github
+            budget = min(timeout, 3) if direct and accelerated else timeout
+            url = f"{base}/manifest.json"
+            r = cloud.get_update(url, timeout=budget)
             r.raise_for_status()
+            update_signatures.authenticate(r, url, cloud.get_update, budget, purpose="manifest", direct=direct)
             return check_manifest(r.json(), version), base
         except (requests.RequestException, ValueError, NeedFullInstall) as e:
             errors.append(f"{base.split('/')[2]}：{e}")
@@ -596,6 +602,10 @@ def choose_pack(manifest: dict, changed: list[str]) -> tuple[str, dict] | None:
             continue
         if best is None or p["size"] < best[1]["size"]:
             best = (name, p)
+    if best and manifest.get("encoding") == "gzip" and len(changed) <= 3 and all(packed.get(r) for r in changed):
+        # 按压缩后字节决策，每多一次往返给整包留 16 KiB 的余量。
+        if need + (len(changed) - 1) * 16384 < best[1]["size"]:
+            return None
     return best
 
 
@@ -1055,7 +1065,9 @@ def rank_by_speed(sources: list[str], rel: str, sample: int = 256 * 1024, timeou
     但仍留在末尾兜底（前面的都下载失败时再试）；全都测出 0 时保持原来的顺序。
     要下载的不到 RANK_MIN_BYTES 时根本不测速（见 prepare）。under 是测速文件所在的子目录（整包是 "pack/"）。"""
     import time
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    timeout = min(3, timeout)
 
     def probe(base):
         start = time.monotonic()
@@ -1073,8 +1085,15 @@ def rank_by_speed(sources: list[str], rel: str, sample: int = 256 * 1024, timeou
             return 0.0
         return got / max(time.monotonic() - start, 1e-3)
 
-    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        speeds = list(pool.map(probe, sources))
+    if not sources:
+        return []
+    pool = ThreadPoolExecutor(max_workers=len(sources))
+    try:
+        jobs = [pool.submit(probe, base) for base in sources]
+        done, _ = wait(jobs, timeout=timeout)
+        speeds = [job.result() if job in done else 0.0 for job in jobs]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     order = sorted(range(len(sources)), key=lambda i: -speeds[i])
     best = speeds[order[0]] if order else 0.0
     mine = [i for i in order if sources[i] in set(prefer)]
@@ -1178,7 +1197,9 @@ def prepare(version: str, progress=None, root: Path | None = None, sources=None,
     packed = manifest.get("packed") or {}
     big = [r for r in changed if not small_limit or (packed.get(r) if gz and packed.get(r)
                                                       else manifest["files"][r]["size"]) >= small_limit]
-    pick = choose_pack(manifest, changed) if cloud.update_mode() == "pack" else None
+    # 自有发行版没有云控默认值，启用加速时也按传输成本挑包；显式 files 仍生效。
+    use_pack = cloud.update_mode() == "pack" or (prefixes and not (cloud.get().get("update") or {}).get("mode"))
+    pick = choose_pack(manifest, changed) if use_pack else None
     try:
         cache.mkdir(exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix="p-", dir=cache))

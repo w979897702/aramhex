@@ -23,6 +23,34 @@ def test_stacks_and_conflict():
     assert legendary_items((3020, 3036, 1001, 3033), {"3036": {"total": 2000}}) == (3036,)
 
 
+def test_item_rules_and_augment_bindings():
+    import json
+    from pathlib import Path
+    from lolhex.item_rules import AUGMENT_ITEMS
+    from lolhex.recommend import decorate_synergies
+    from lolhex.data.playstyles import HeroPlaystyles, SpecialPlay
+
+    static = json.loads((Path(__file__).parents[1] / "lolhex/data/static_bundled.json").read_text(encoding="utf8"))
+    for aid, ids in AUGMENT_ITEMS.items():
+        augment = static["augments"][aid]
+        for iid in ids:
+            name = static["items"][str(iid)]["name"]
+            assert name in augment["name"] + augment["desc"]
+    gear = tuple(ItemEntry(i, str(i)) for i in (3010, 3135, 3137, 3302, 3040, 3004, 3119))
+    chosen, boots = equipment(gear)
+    assert not boots and [e.id for e in chosen] == [3010, 3135, 3040]
+    assert not legendary_items((3010,), {"3010": {"total": 2100, "into": [3027]}})
+    special = SpecialPlay("1", "钢", "", ("钢化你心",), ("升级：无尽之刃",), ())
+    styles = HeroPlaystyles("17", "", "ap", (PlaystyleBuild("ap", "法师"),), (special,))
+    cards = [dict(augment_id=k, name=static["augments"][k]["name"], score=i)
+             for i, k in enumerate(("1152", "1336", "1317", "1320"))]
+    ev = dict(slots=cards, best_index=3)
+    decorate_synergies(ev, styles, (3084, 3031, 3139))
+    assert ev["best_index"] == 3 and [c["score"] for c in cards] == [0, 1, 2, 3]
+    assert [c.get("item_synergy", False) for c in cards] == [True, True, False, False]
+    assert [c["special_matches"][0][0] for c in cards[:2]] == ["必备", "优先"]
+
+
 def test_destiny_prefers_matching_style_without_changing_score():
     hint = {"items": [{"style_key": "不拆", "item": "3036"}, {"style_key": "AP", "item": "3003"}]}
     card = {"augment_id": "3081", "item_hint": hint, "score": .52}
@@ -136,3 +164,8 @@ def test_hubris_aliases(target, actual):
     assert legendary_items((actual,), {str(target): {"total": 2950}}) == (actual,)
     legendary = legendary_items((actual,), {}, styles)
     assert legendary == (actual,) and suggest(styles, "ap", legendary) == "ad"
+
+
+def test_mode_item_aliases():
+    from lolhex.item_rules import AUGMENT_ITEMS
+    assert 223084 in AUGMENT_ITEMS["1152"] and 323222 in AUGMENT_ITEMS["1340"]

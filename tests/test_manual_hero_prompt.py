@@ -31,6 +31,10 @@ def test_missing_hero_prompt_and_next_game(store, tmp_path, monkeypatch, manual)
         panel.confirm_hero.click()
         assert engine.state["hero_id"] == "17"
         assert not panel.search_feedback.isHidden()
+        panel.update_from(engine.snapshot())
+        assert not panel.restore_hero.isHidden()
+        panel.restore_hero.click()
+        assert not engine._manual_hero
     engine._on_game_end()
     engine._set(phase="client")
     panel.update_from(engine.snapshot())

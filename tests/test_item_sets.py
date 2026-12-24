@@ -45,8 +45,8 @@ def test_build_independent_sets_and_blocks():
     assert [s["title"] for s in sets] == [f"【AramHex】提莫 · {name}" for name in ("法术流", "暴击流", "特殊·大腕暴击R流")]
     assert sets[0]["sortrank"] > sets[1]["sortrank"] > sets[2]["sortrank"]
     for s in sets:
-        assert s["associatedChampions"] == [17] and s["associatedMaps"] == []
-        assert s["type"] == "custom" and s["mode"] == s["map"] == "any" and s["startedFrom"] == "blank"
+        assert s["associatedChampions"] == [17] and s["associatedMaps"] == [12]
+        assert s["type"] == "custom" and s["mode"] == "any" and s["map"] == "HA" and s["startedFrom"] == "blank"
         for block in s["blocks"]:
             assert block["items"]
             for item in block["items"]:
@@ -134,7 +134,7 @@ def test_sync_clear_and_already_empty(client, caplog):
     assert "Authorization" not in repr(lcu._credentials(lcu.client_lockfile()))
     ok, text = lcu.sync_item_sets("17", "提莫", STYLES)
     assert ok and "3 套" in text
-    expected = [("GET", lcu.SUMMONER), ("GET", PATH), ("PUT", PATH)]
+    expected = [("GET", lcu.SUMMONER), ("GET", PATH), ("GET", PATH), ("PUT", PATH), ("GET", PATH)]
     assert client.calls == expected
     assert client.data["itemSets"] == PLAYER + item_sets.build_item_sets("17", "提莫", STYLES)
     assert client.data["accountId"] == 18
@@ -159,7 +159,7 @@ def test_empty_lockfile_sync_and_clear(client, monkeypatch, caplog):
     assert client.data["itemSets"] == PLAYER + item_sets.build_item_sets("17", "提莫", STYLES)
     assert lcu.remove_item_sets()[0] and client.data["itemSets"] == PLAYER
     assert calls == [456, 456]
-    assert client.calls == [("GET", lcu.SUMMONER), ("GET", PATH), ("PUT", PATH)] * 2
+    assert client.calls == [("GET", lcu.SUMMONER), ("GET", PATH), ("GET", PATH), ("PUT", PATH), ("GET", PATH)] * 2
     assert lock.read_bytes() == b"" and "mock-fallback" not in caplog.text
 
 
@@ -178,13 +178,15 @@ def test_permission_denied_no_request_or_secret(client, monkeypatch, caplog):
     assert lcu.sync_item_sets("17", "提莫", STYLES, creds=creds)[0]
 
 
-@pytest.mark.parametrize("failure", [("GET", lcu.SUMMONER), ("GET", PATH), ("PUT", PATH)])
+@pytest.mark.parametrize("failure", [("GET", lcu.SUMMONER), ("GET", PATH), ("GET", PATH), ("PUT", PATH), ("GET", PATH)])
 def test_lcu_error_no_redirect_or_blind_write(client, failure):
     client.failure = failure
     assert not lcu.sync_item_sets("17", "提莫", STYLES)[0]
-    assert client.calls[-1] == failure and client.data == EXISTING
+    assert failure in client.calls and client.data == EXISTING
     assert not lcu.remove_item_sets()[0]
-    assert client.calls[-1] == failure and client.data == EXISTING
+    assert failure in client.calls and client.data == EXISTING
+    if failure[0] == "PUT":
+        assert client.calls[-2:] == [failure, ("GET", PATH)]
     if failure[0] == "GET":
         assert all(method != "PUT" for method, _ in client.calls)
 
@@ -241,6 +243,86 @@ def test_new_lcu_session_releases_clear_suppression(engine, client, monkeypatch)
     engine._publish_lcu(engine._poll_context("client"), replace(current, session_id="32"))
     assert engine._item_set_tick().result(3)[0]
     assert client.calls.count(("PUT", PATH)) == 2
+
+
+def test_external_writes_remerge_once_or_abort(client):
+    def mutate(path):
+        if path == PATH and client.calls.count(("GET", PATH)) == 2:
+            client.data["itemSets"].append({"uid": "another"})
+
+    client.before_get = mutate
+    assert lcu.sync_item_sets("17", "提莫", STYLES)[0]
+    assert client.data["itemSets"][:4] == PLAYER + [{"uid": "another"}]
+    assert client.calls.count(("PUT", PATH)) == 1
+    client.calls.clear()
+    client.before_get = lambda path: client.data["itemSets"].append({"uid": str(len(client.calls))})
+    assert lcu.remove_item_sets() == (False, lcu.CONFLICT)
+    assert client.calls.count(("GET", PATH)) == 3
+    assert ("PUT", PATH) not in client.calls
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_put_timeout_readback_before_retry(engine, client, monkeypatch, applied):
+    original = lcu._put_item_sets
+
+    def timeout(*args):
+        if applied:
+            original(*args)
+        raise TimeoutError
+
+    monkeypatch.setattr(lcu, "_put_item_sets", timeout)
+    ok, message = engine._item_set_tick().result(3)
+    assert ok is applied and client.calls[-1] == ("GET", PATH)
+    if not applied:
+        assert message == lcu.UNCONFIRMED
+        assert engine._item_set_last is None
+    assert engine._item_set_tick() is None
+
+
+def test_retry_backoff_capped_and_reset(engine, client, monkeypatch):
+    now = [100.]
+    monkeypatch.setattr("lolhex.engine.time.monotonic", lambda: now[0])
+    client.failure = ("GET", PATH)
+    for _ in range(3):
+        assert not engine._item_set_tick().result(3)[0]
+        assert engine._item_set_last is None and engine._item_set_tick() is None
+        now[0] += 2.1
+    assert engine._item_set_tick() is None
+    assert client.calls.count(client.failure) == 3
+    client.failure = None
+    engine._reset_item_sets()
+    assert engine._item_set_tick().result(3)[0]
+    assert engine._item_set_tick() is None
+
+
+def test_transient_failure_recovers(engine, client):
+    client.failure = ("GET", PATH)
+    assert not engine._item_set_tick().result(3)[0]
+    engine._item_set_retries["17"] = (1, 0)
+    client.failure = None
+    assert engine._item_set_tick().result(3)[0]
+    assert engine._item_set_tick() is None
+
+
+def test_manual_import_cancels_on_last_second_swap(engine, client):
+    def swap(path):
+        if path == PATH and client.calls.count(("GET", PATH)) == 2:
+            engine._set(hero_id="1")
+    client.before_get = swap
+    assert not engine.import_item_sets_async("17").result(3)[0]
+    assert ("PUT", PATH) not in client.calls
+
+
+def test_game_start_keeps_inflight_import(engine, client):
+    def launch(path):
+        if path == PATH and client.calls.count(("GET", PATH)) == 1:
+            engine._publish_lcu(engine._poll_context("client"), lcu.LcuPhase("GameStart"))
+            engine._set(phase="ingame", champ_select=None)
+
+    client.before_get = launch
+    assert engine._item_set_tick().result(3)[0]
+    assert client.calls.count(("PUT", PATH)) == 1
+    assert engine._item_set_tick() is None
 
 
 def test_no_auto_in_lobby_mismatch_game_or_disabled(engine, client):
@@ -338,3 +420,74 @@ def test_window_controls_and_callbacks(engine, client, registry, monkeypatch):
         win.hide()
         win.deleteLater()
         app.processEvents()
+
+
+def test_import_coverage_and_preview_while_writing(engine, client, monkeypatch):
+    monkeypatch.setattr(engine, "_prefetch_hero", lambda hid: None)
+    engine._set(selected_style="crit", manual_lock=True)
+    def preview(path):
+        if path == PATH and client.calls.count(("GET", PATH)) == 1:
+            engine.search_hero("1")
+            assert engine.state["preview_hero_id"] == "1"
+            assert engine.state["selected_style"] == "crit" and engine.state["manual_lock"]
+    client.before_get = preview
+    assert engine._item_set_tick().result(3)[0]
+    before = engine.snapshot()
+    assert before["imported_hero_id"] == "17" and before["imported_set_count"] == 3
+    assert before["imported_style_keys"] == {"ap", "crit", SPECIAL.key} and not before["shop_set_covered"]
+    engine._publish_lcu(engine._poll_context("client"), lcu.LcuPhase("GameStart"))
+    engine._set(phase="ingame", champ_select=None)
+    engine._set(match=replace(engine.state["match"], suggested_style=SPECIAL.key))
+    snap = engine.snapshot()
+    assert snap["shop_set_covered"] and "暴击流" in snap["shop_set_name"]
+    assert "大腕暴击R流" in snap["suggested_shop_set_name"]
+    engine._set(hero_id="1")
+    assert not engine.snapshot()["shop_set_covered"]
+    engine._set(hero_id="17")
+    assert engine.snapshot()["shop_set_covered"]
+    engine._set(phase="client")
+    assert not engine.snapshot()["imported_set_count"]
+
+
+def test_only_actual_written_styles_are_covered(engine, client, monkeypatch):
+    extra = tuple(replace(SPECIAL, id=str(i)) for i in range(7))
+    styles = replace(STYLES, specials=extra)
+    monkeypatch.setattr(engine.store.playstyles, "get", lambda hid: styles)
+    assert engine._item_set_tick().result(3)[0]
+    engine._set(phase="ingame", selected_style="special:5")
+    assert engine.snapshot()["imported_set_count"] == 6 and not engine.snapshot()["shop_set_covered"]
+    engine._set(selected_style="special:2")
+    assert engine.snapshot()["shop_set_covered"]
+    assert engine.clear_item_sets_async().result(3)[0]
+    assert not engine.snapshot()["shop_set_covered"]
+
+
+def test_local_import_survives_panel_cache_replacement(engine, client, monkeypatch):
+    monkeypatch.setattr(engine.store.playstyles, "get", lambda hid: None)
+    engine._item_set_candidate = ("17", 0)
+    assert engine._item_set_tick().result(3)[0]
+    engine._panel_cache = (None, None)
+    engine._set(phase="ingame", champ_select=None)
+    snap = engine.snapshot()
+    assert snap["shop_set_covered"] and snap["selected_style"] == "local"
+    assert "本地统计" in snap["shop_set_name"]
+
+
+def test_unconfirmed_write_invalidates_previous_coverage(engine, client, monkeypatch):
+    assert engine._item_set_tick().result(3)[0]
+    assert engine.snapshot()["imported_set_count"] == 3
+    monkeypatch.setattr(lcu, "sync_item_sets", lambda *a, **kw: (False, lcu.UNCONFIRMED))
+    assert not engine.import_item_sets_async("17").result(3)[0]
+    assert engine._item_set_tick() is None
+    engine._set(phase="ingame")
+    snap = engine.snapshot()
+    assert snap["imported_hero_id"] is None and not snap["imported_style_keys"]
+    assert not snap["imported_styles"] and not snap["imported_set_count"]
+    assert not snap["shop_set_covered"] and engine._imported_playstyles is None
+
+
+def test_health_uses_actual_hero_during_preview(engine):
+    from lolhex.diagnostics import health_status
+    snap = dict(engine.snapshot(), actual_hero_id="17", hero_id="1", champ_select=None,
+                item_set_status=("17", "已导入 3 套配装"))
+    assert next(ok for name, _, ok in health_status(snap, engine.settings) if name == "配装") is True

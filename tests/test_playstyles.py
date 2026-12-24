@@ -123,7 +123,7 @@ def test_engine_style_lock_and_reset(tmp_path, store):
     assert not engine.set_playstyle("坏流派")
     assert engine.set_playstyle("AD") and engine.snapshot()["manual_lock"]
     engine._set(phase="ingame")
-    assert not engine.snapshot()["manual_lock"] and engine.selected_style == "AP"
+    assert engine.snapshot()["manual_lock"] and engine.selected_style == "AD"
     assert engine.set_playstyle("AP")
     engine._set(hero_id="1")
     assert engine.selected_style is None and not engine.snapshot()["manual_lock"]
@@ -176,3 +176,51 @@ def test_retry_after_60_seconds_and_close(tmp_path, monkeypatch):
     icons = IconCache(tmp_path)
     icons.close()
     icons._fetch(tmp_path / "x.png", "https://example.invalid/x.png")
+
+
+def test_latest_hero_skips_queued_preview(tmp_path, monkeypatch):
+    cache = ps.PlaystyleCache(tmp_path)
+    started, resume = Event(), Event()
+    called = []
+
+    def read(hid, online):
+        called.append(hid)
+        started.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(cache, "_read", read)
+    try:
+        cache.get("17")
+        assert started.wait(2)
+        cache.get("22")
+        cache.get("51")
+        resume.set()
+        cache._pool.submit(lambda: None).result(5)
+        assert called == ["17", "51"] and not cache._pending
+    finally:
+        resume.set()
+        cache.close()
+
+
+def test_core_available_before_optional_download(tmp_path):
+    data = documents()
+    started, resume = Event(), Event()
+
+    def fetch(path):
+        if path == "resources/items.json":
+            started.set()
+            assert resume.wait(5)
+        return data[path]
+
+    cache = ps.PlaystyleCache(tmp_path, fetch)
+    cache.enable(True)
+    try:
+        cache.get("17")
+        assert started.wait(3)
+        assert cache.get("17").builds and not cache.get("17").specials
+        resume.set()
+        cache._pool.submit(lambda: None).result(5)
+        assert cache.get("17").specials
+    finally:
+        resume.set()
+        cache.close()

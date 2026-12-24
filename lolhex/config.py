@@ -94,7 +94,7 @@ APP_DIR_NAME = "AramHex"
 # 默认不注册游戏快捷键；系统占用检查无法发现游戏内部的录像等键位。
 DEFAULT_OVERLAY_HOTKEY = ""
 # 详情的背景（1.2.0，只在详情里点「背景」按钮换，设置页没有）：透明 = 1.1.9 的样子（详情几乎透明）；有玩家说看不清字，可以换到盖住后面的游戏画面
-OVERLAY_BGS = (("standard", "透明"), ("dark", "半透明"), ("solid", "不透明"))
+OVERLAY_BGS = (("standard", "通透"), ("dark", "深色"), ("solid", "纯黑"))
 # 去掉的设置项：老设置文件里有也不再写回（1.1.1 删了 2999 接口；浮窗不再对截图隐身，录屏开关也删了；
 # 自动截图只是调试用，设置页去掉，只在调试模式（debug.txt）下截）
 REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot", "my_rank", "rank_rechecked"}
@@ -298,6 +298,8 @@ class Settings:
     match_data_enabled: bool = True
     client_data_enabled: bool = True
     item_set_auto_import: bool = True
+    overlay_assist_mode: str = "smart"
+    # 旧版单独关闭过的触发项保留到重新选择模式。
     shop_auto_show: bool = True
     death_auto_show: bool = True
     # 悬浮按钮的位置：top-right / top-left。
@@ -386,6 +388,13 @@ class Settings:
         hotkey_migrated = s.overlay_hotkey == "Ctrl+Shift+F8" and "overlay_hotkey" not in s.user_set
         if hotkey_migrated:
             s.overlay_hotkey = DEFAULT_OVERLAY_HOTKEY
+        # 1.3.3 默认直连。只迁移原始空串，不能把非法地址规范化后的直连当作旧默认。
+        mirror_migrated = data.get("update_mirror") == "" and "update_mirror" not in s.user_set
+        if mirror_migrated:
+            s.update_mirror = UPDATE_MIRROR_AUTO
+        elif s.update_mirror == "" and data.get("update_mirror") != "":
+            # 非默认输入回退直连，保存为空串后下次加载也应保持直连。
+            s.mark_user("update_mirror")
         if data and "user_set" not in data:
             # 1.1.0 以前的设置文件没记谁改过：和默认值不一样的就当玩家自己改的，云控改默认值时不碰
             dflt = cls()
@@ -407,6 +416,10 @@ class Settings:
             # 仅迁移未引入常驻选项前的测试版开关。
             s.overlay_on_demand = True
             s.user_set = [k for k in s.user_set if k != "overlay_on_demand"]
+        if "overlay_assist_mode" not in data and not (s.shop_auto_show or s.death_auto_show):
+            s.overlay_assist_mode = "manual"
+        if s.overlay_assist_mode not in ("smart", "always", "manual"):
+            s.overlay_assist_mode = "smart"
         if s.overlay_hotkey_mode not in ("legacy", "alt", "custom", "off"):
             s.overlay_hotkey_mode = "off"
         if not (isinstance(s.overlay_position, list) and len(s.overlay_position) == 2
@@ -438,7 +451,7 @@ class Settings:
                 log.warning("坏的设置文件改名为 %s，这次用默认设置", backup.name)
             except OSError as e:
                 log.warning("坏的设置文件没法改名：%s", e)
-        if hotkey_migrated or not s.install_id or not path.exists():
+        if hotkey_migrated or mirror_migrated or not s.install_id or not path.exists():
             s.install_id = s.install_id or secrets.token_hex(8)
             s.save(path)
         return s

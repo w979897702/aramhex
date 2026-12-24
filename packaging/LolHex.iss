@@ -289,6 +289,19 @@ begin
   end;
 end;
 
+{ 拆分后的第三方依赖归档与启动器一起备份和还原，兼容旧版只有 exe。 }
+function CopyLauncher(SourceDir, TargetDir: String): Boolean;
+begin
+  Result := False;
+  if FileExists(SourceDir + '\AramHex.pkg') then
+    if not FileCopy(SourceDir + '\AramHex.pkg', TargetDir + '\AramHex.pkg', False) then
+      Exit;
+  if FileExists(SourceDir + '\AramHex.exe') then
+    if not FileCopy(SourceDir + '\AramHex.exe', TargetDir + '\AramHex.exe', False) then
+      Exit;
+  Result := True;
+end;
+
 { 覆盖安装前把旧的 _internal 整个挪进 _setup_old、AramHex.exe 复制一份（同一磁盘上改名，不占额外空间）。
   这样 InstallDelete 找不到旧 _internal 可删；装到一半失败（磁盘满、文件被占用、被取消），
   DeinitializeSetup 把它们挪回来，原来的版本还能用。装完才删 _setup_old。
@@ -453,8 +466,7 @@ begin
   { 备份做到一半被打断：_internal 已经挪进去了，exe 还没备份完，安装还没开始，安装目录里的 exe 仍是旧的 }
   if DirExists(Old + '\_internal') and not DirExists(App + '\_internal') then
   begin
-    if FileExists(App + '\AramHex.exe') then
-      if not FileCopy(App + '\AramHex.exe', Old + '\AramHex.exe', False) then
+    if not CopyLauncher(App, Old) then
       begin
         Result := '安装目录写不进去。原来的程序保存在安装目录的 _setup_old 文件夹里，请确认磁盘没满、没被安全软件拦截，再重新运行安装程序。';
         Exit;
@@ -488,8 +500,7 @@ begin
     Result := '助手的程序文件被占用，替换不了。请关掉助手（托盘图标右键退出）、稍等一会儿再重新运行安装程序。原来装好的程序没有改动。';
     Exit;
   end;
-  if FileExists(App + '\AramHex.exe') then
-    if not FileCopy(App + '\AramHex.exe', Old + '\AramHex.exe', False) then
+  if not CopyLauncher(App, Old) then
     begin
       if RenameWithRetry(Old + '\_internal', App + '\_internal', 6) then
       begin
@@ -546,8 +557,7 @@ begin
       Log('Setup did not finish; the new _internal is in use. The previous program is kept in _setup_old.');
       Exit;
     end;
-  if FileExists(Old + '\AramHex.exe') then
-    if not FileCopy(Old + '\AramHex.exe', App + '\AramHex.exe', False) then
+  if not CopyLauncher(Old, App) then
     begin
       { 把挪开的新 _internal 放回去，安装目录和回滚前一样 }
       if DirExists(Trash) then
@@ -561,6 +571,10 @@ begin
     Log('Setup did not finish; could not move _internal back. The previous program is kept in _setup_old.');
     Exit;
   end;
+  { 旧版把依赖归档嵌入启动器。还原成功后清理新版本留下的外置归档。 }
+  if not FileExists(Old + '\AramHex.pkg') and FileExists(App + '\AramHex.pkg') then
+    if not DeleteFile(App + '\AramHex.pkg') then
+      Log('旧版已还原，未能清理新版本的 AramHex.pkg。');
   RestoreFailed := False;
   OldBackedUp := False;
   if SetupCommitFailed and HadPreviousDisplayVersion then

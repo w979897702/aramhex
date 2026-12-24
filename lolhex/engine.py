@@ -145,14 +145,16 @@ def _unread(offer: dict, i: int) -> str:
 
 
 class Engine:
-    def __init__(self, settings: Settings, home: Path | None = None, store: DataStore | None = None):
+    def __init__(self, settings: Settings, home: Path | None = None, store: DataStore | None = None,
+                 *, defer_dataset=False):
         self.settings = settings
         self.home = home or app_home()
         if store is not None:
             self.store = store
         else:
             self.store = PublicStore(self.home / "data", settings.refresh_hours,
-                                     check_updates=settings.check_data_updates, managed_official=True)
+                                      check_updates=settings.check_data_updates, managed_official=True,
+                                      update_mirror=settings.update_mirror, defer_dataset=defer_dataset)
         if hasattr(self.store, "set_band"):
             self.store.set_band(settings.data_band or None)
         self._lock = threading.RLock()
@@ -185,17 +187,24 @@ class Engine:
         self._shop = ShopDetector()
         self._lcu = None
         self._lcu_session = ""
+        self._live_hero = None
+        self._running = False
+        self._scan_epoch = 0
+        self._launch_until = 0.
+        self._launch_hero = None
         self._poll_revision = 0
         self._item_set_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="商店配装")
         self._item_set_pending = None
         self.state: dict = {
             "match": self._match.snapshot, "shop_open": False,
+            "target_mode": None, "lcu_status": "not_running", "lcu_phase": "",
             "selected_style": None, "manual_lock": False,
             "phase": None,  # None / client / ingame
             "hero_id": None, "hero_source": None, "hero_candidates": [],
+            "preview_hero_id": None, "preview_style": None,
             "game_window": False, "client_window": False,
-            "vision": {"status": "idle", "calibrated": False, "last_scan": None, "blank": False},
-            "offer": None, "evaluation": None,
+            "vision": {"status": "idle", "calibrated": False, "last_scan": None, "blank": None},
+            "offer": None, "evaluation": None, "offer_visible": False,
             "champ_select": None,  # {"bench": [...], "team": [...]}，每项带胜率和排名
         }
         self._reset_item_sets()
@@ -212,8 +221,9 @@ class Engine:
         self._running = True
         self.sync_playstyles()
         live = LiveClientPoller(lambda: self._poll_context("ingame"), self._publish_live, self._stop)
-        lcu = LcuPoller(lambda: self._poll_context("client"), self._publish_lcu, self._stop)
-        for name, fn in (("live", live.run), ("lcu", lcu.run),
+        client = LcuPoller(lambda: self._poll_context("client"),
+                           lambda epoch, result: self._publish_lcu(epoch, result, client.status), self._stop)
+        for name, fn in (("live", live.run), ("lcu", client.run),
                          ("data", self._data_loop), ("observer", self._observer_loop),
                          ("vision", self._vision_loop)):
             threading.Thread(target=fn, name=name, daemon=True).start()
@@ -231,7 +241,7 @@ class Engine:
     def _reset_match(self):
         self._match = MatchSession()
         self._shop = ShopDetector()
-        self.state.update(match=self._match.snapshot, shop_open=False)
+        self.state.update(match=self._match.snapshot, shop_open=False, offer_visible=False)
         self._lcu = None
 
     def _poll_context(self, phase):
@@ -241,31 +251,53 @@ class Engine:
                 return self._match.session_id, self._poll_revision
         return None
 
+    def _mode_allowed(self):
+        target = self.state.get("target_mode")
+        return target if target is not None else getattr(getattr(self, "settings", None), "scan_when_mode_unknown", True)
+
+    def _set_mode(self, target):
+        if self.state["target_mode"] == target:
+            return
+        self.state["target_mode"] = target
+        if not self._mode_allowed():
+            self._scan_epoch += 1
+            self._evaluation_revision += 1
+            self.state.update(shop_open=False, offer=None, evaluation=None, offer_visible=False)
+            self._shop = ShopDetector()
+
     def local_settings_changed(self):
         with self._lock:
             self._poll_revision += 1
-            if not self.settings.shop_auto_show:
+            if not self.settings.shop_auto_show or self.settings.overlay_assist_mode == "manual":
                 self._shop = ShopDetector()
                 self.state["shop_open"] = False
             if not self.settings.match_data_enabled and self.state["phase"] == "ingame":
-                self.state["match"] = self._match.update(self._match.session_id, None, {})
+                self.state["match"] = self._match.update(self._match.session_id, None, {}, disabled=True)
             if not self.settings.client_data_enabled:
                 self._lcu = None
+                self.state["lcu_status"] = "disabled"
                 self.state["match"] = self._match.set_lcu(False)
+            elif self.state.get("lcu_status") == "disabled":
+                self.state["lcu_status"] = "not_running"
 
     def _publish_live(self, epoch, sample):
         hid = self.store.resolve_hero(sample.hero_name) if sample else None
-        metadata = item_metadata() if sample else {}
+        metadata = item_metadata(self.store) if sample else {}
         changed = False
         with self._lock:
             if epoch is None or epoch != self._poll_context("ingame"):
                 return
+            if hid:
+                self._live_hero = hid
             if hid and not self._manual_hero:
                 changed = self.state["hero_id"] != hid
                 self._set(hero_id=hid, hero_source="liveclient", hero_candidates=[])
             styles = self._current_playstyles()
             self.state["match"] = self._match.update(self._match.session_id, sample, metadata, styles,
                                                      self.state.get("selected_style"))
+            target = lcu.target_mode(self.state["match"].game_mode)
+            if target is not None and self.state["target_mode"] != target:
+                self._set_mode(target)
         if changed:
             self._prefetch_hero(hid)
 
@@ -287,23 +319,48 @@ class Engine:
             merged[kind] = rows
         return merged
 
-    def _publish_lcu(self, epoch, selection):
+    def _publish_lcu(self, epoch, selection, status=None):
         changed = None
         with self._lock:
             if epoch is None or epoch != self._poll_context("client"):
                 return
-            if not selection:
+            self.state["lcu_status"] = status or ("api_error" if selection is None else "connected")
+            if selection is None:
                 self._lcu = None
-                self.state["match"] = self._match.set_lcu(selection is False)
-                if selection is False:
-                    if self.state.get("champ_select"):
-                        self._reset_item_sets()
-                    self._apply_champ_select(False)
+                self.state["match"] = self._match.set_lcu(False)
                 return
-            if self._lcu_session and selection.session_id and self._lcu_session != selection.session_id:
+            if selection is False or isinstance(selection, lcu.LcuPhase):
+                phase = selection.phase if selection else "Lobby"
+                self.state["lcu_phase"] = phase
+                self._lcu = None
+                self.state["match"] = self._match.set_lcu(True)
+                if phase in ("GameStart", "InProgress", "Reconnect"):
+                    if not self._launch_until:
+                        self._launch_until = time.monotonic() + 45
+                        self._launch_hero = (self.state.get("champ_select") or {}).get("mine")
+                else:
+                    if self.state.get("champ_select") or self._launch_until or self.state.get("imported_hero_id"):
+                        self._reset_item_sets()
+                        self.state.update(preview_hero_id=None, preview_style=None)
+                    self._launch_until, self._launch_hero = 0., None
+                    self._lcu_session = ""
+                    self._set_mode(None)
+                self._apply_champ_select(False)
+                return
+            new_round = (self.state["lcu_phase"] not in ("", "ChampSelect") or
+                         (not self.state["lcu_phase"] and not self.state.get("champ_select")
+                          and self.state.get("imported_hero_id") is not None))
+            self.state["lcu_phase"] = "ChampSelect"
+            self._launch_until, self._launch_hero = 0., None
+            if new_round or (self._lcu_session and selection.session_id and self._lcu_session != selection.session_id):
                 self._clear_selection()
                 self.state["champ_select"] = None
+            target = lcu.target_mode(selection.game_mode, selection.map_id)
+            if target is not None or new_round or not self.state.get("champ_select"):
+                self._set_mode(target)
             if not self._manual_hero and selection.mine and selection.mine in self.store.heroes:
+                if (self.state.get("champ_select") or {}).get("mine") != selection.mine:
+                    self.state.update(preview_hero_id=None, preview_style=None)
                 if selection.mine != self.state["hero_id"]:
                     changed = selection.mine
                 self._set(hero_id=selection.mine, hero_source="lcu", hero_candidates=[])
@@ -312,18 +369,21 @@ class Engine:
             self._cs_last_seen, self._cs_gone_since = time.monotonic(), None
             self.state["champ_select"] = self._merge_lcu(self.state.get("champ_select"))
             self.state["match"] = self._match.set_lcu(True)
-        if changed:
+        if self._running and self._mode_allowed():
+            self._item_set_tick()
+        if changed and self._mode_allowed():
             self._prefetch_hero(changed)
 
     def _shop_step(self, rect, now, visible):
-        if self.state["phase"] != "ingame":
+        if self.state["phase"] != "ingame" or not self._mode_allowed():
             return
         detector = self._shop
-        opened = detector.scan(rect, now, enabled=self.settings.shop_auto_show,
+        enabled = self.settings.shop_auto_show and self.settings.overlay_assist_mode != "manual"
+        opened = detector.scan(rect, now, enabled=enabled,
                                offer=visible or bool(self.state.get("offer")))
         with self._lock:
             if detector is self._shop and self.state["phase"] == "ingame":
-                self.state["shop_open"] = opened and self.settings.shop_auto_show
+                self.state["shop_open"] = opened and enabled
 
     def cloud_changed(self) -> None:
         """收到云控后让后台重算资料到期时间，不能继续等待旧的长间隔。"""
@@ -331,10 +391,32 @@ class Engine:
 
     def snapshot(self) -> dict:
         with self._lock:
-            s = copy.deepcopy(self.state)
-            styles = self._current_playstyles()
+            # 锁内只复制会原地改动的部分，其余对象由发布者整份替换。
+            s = self.state.copy()
+            s["vision"] = self.state["vision"].copy()
+            if s.get("offer"):
+                s["offer"] = s["offer"].copy()
+                if "slots" in s["offer"]:
+                    s["offer"]["slots"] = list(s["offer"]["slots"])
+            s["mode_allowed"] = self._mode_allowed()
+            s["launching"] = getattr(self, "_launch_until", 0) > time.monotonic() and self.state["phase"] != "ingame"
+            s["hero_manual"] = getattr(self, "_manual_hero", False)
+            if not self.settings.client_data_enabled:
+                s["lcu_status"] = "disabled"
+            s["actual_hero_id"] = s.get("hero_id")
+            if s.get("preview_hero_id"):
+                s.update(hero_id=s["preview_hero_id"], hero_source="preview",
+                         selected_style=s.get("preview_style"), hero_manual=False)
+            styles = self._current_playstyles(s.get("hero_id"))
+            same = (s.get("phase") == "ingame" and bool(s.get("hero_id"))
+                    and s["hero_id"] == s.get("imported_hero_id"))
+            if same and not styles:
+                # 待选预览可能顶掉唯一的本地面板缓存，离线时仍能还原已导入的默认流派。
+                styles = self._imported_playstyles
             if styles:
-                s["selected_style"] = styles.select(s.get("selected_style")).key
+                active = styles.select(s.get("selected_style"))
+                s["selected_style"] = active.key
+                s["skill_order"] = getattr(active, "skill_order", "")
             match = s.get("match")
             if match:
                 s.update(owned_items=match.owned_items, live_connected=match.live_connected,
@@ -342,7 +424,20 @@ class Engine:
                          purchased_after_first=match.purchased_after_first_offer,
                          death_seq=match.death_event_seq, is_dead=match.is_dead,
                          gold=match.gold, first_legendary=match.first_legendary)
+            names = s.get("imported_styles", {})
+            s["shop_set_covered"] = same and s.get("selected_style") in s["imported_style_keys"]
+            s["shop_set_name"] = names.get(s.get("selected_style")) if same else None
+            s["suggested_shop_set_name"] = names.get(s.get("suggested_style")) if same else None
+            s["imported_styles"] = names.copy()
+        # 界面装饰会改写评分和装备提示，隔离缓存，避免复制时占用引擎锁。
+        s["hero_candidates"] = list(s["hero_candidates"])
+        if s.get("champ_select"):
+            s["champ_select"] = {k: [row.copy() if isinstance(row, dict) else row for row in v]
+                                 if isinstance(v, list) else v for k, v in s["champ_select"].items()}
+        if s.get("evaluation"):
+            s["evaluation"] = copy.deepcopy(s["evaluation"])
         if match:
+            recommend.decorate_synergies(s.get("evaluation"), styles, match.owned_items)
             recommend.decorate_destiny(s.get("evaluation"), s.get("selected_style"), match.first_legendary,
                                        styles)
         s["data"] = self.store.status()
@@ -360,20 +455,38 @@ class Engine:
 
     def _set(self, **kw) -> None:
         with self._lock:
-            if (("hero_id" in kw and kw["hero_id"] != self.state.get("hero_id")) or
-                    (kw.get("phase") == "ingame" and self.state.get("phase") != "ingame")):
-                self.state.update(selected_style=None, manual_lock=False)
-            if hasattr(self, "_match") and any(
-                    key in kw and kw[key] != self.state.get(key) for key in ("phase", "hero_id")):
+            phase_changed = "phase" in kw and self.state.get("phase") != kw["phase"]
+            if phase_changed and kw["phase"] == "ingame":
+                self.state.update(preview_hero_id=None, preview_style=None)
+                if self.state.get("hero_source") == "preview":
+                    mine = (self.state.get("champ_select") or {}).get("mine") or self._launch_hero
+                    kw.setdefault("hero_id", mine)
+                    kw.setdefault("hero_source", "lcu" if mine else None)
+            if "hero_id" in kw and kw["hero_id"] != self.state.get("hero_id"):
+                self.state.update(selected_style=None, manual_lock=False, preview_hero_id=None, preview_style=None)
+                self._item_set_ticket = object()
+                if hasattr(self, "_match") and self.state.get("phase") == "ingame":
+                    self.state["match"] = self._match.hero_changed()
+            if hasattr(self, "_match") and phase_changed:
                 self._reset_match()
-                if "phase" in kw and self.state["phase"] != kw["phase"]:
-                    self._lcu_session = ""
+                self._lcu_session = ""
+                self._live_hero = None
+                if kw["phase"] is None:
+                    self.state.update(target_mode=None, lcu_phase="", lcu_status="not_running")
+                if self.state["phase"] == "ingame":
+                    self.state.update(target_mode=None, lcu_phase="")
+                    self._launch_until, self._launch_hero = 0., None
+                # 过渡期已提交的本人写入仍可完成，但进局后不再认定商店已读取。
+                if kw["phase"] == "ingame":
+                    if not self._launch_until:
+                        self._item_set_ticket = object()
+                elif self.state["phase"] == "ingame":
                     self._reset_item_sets()
             self.state.update(kw)
 
-    def _current_playstyles(self):
+    def _current_playstyles(self, hid=None):
         """持有引擎锁时只查流派内存缓存，不构建面板或获取资料库锁。"""
-        hid = self.state.get("hero_id")
+        hid = hid or self.state.get("hero_id")
         if not hid:
             return None
         cache = getattr(self.store, "playstyles", None)
@@ -394,7 +507,7 @@ class Engine:
 
     def set_playstyle(self, style_key, hero_id=None):
         """仅接受当前英雄的选择，防止旧标签的延迟点击串到下一位英雄。"""
-        hid = self.state.get("hero_id")
+        hid = self.state.get("preview_hero_id") or self.state.get("hero_id")
         if not hid or (hero_id is not None and hero_id != hid):
             return False
         panel = self.hero_panel(hid)
@@ -402,6 +515,11 @@ class Engine:
         if not styles or (style_key and styles.select(style_key).key != style_key):
             return False
         with self._lock:
+            if self.state.get("preview_hero_id"):
+                if self.state["preview_hero_id"] != hid:
+                    return False
+                self.state["preview_style"] = style_key
+                return True
             if self.state.get("hero_id") != hid:
                 return False
             self.state.update(selected_style=style_key or None, manual_lock=bool(style_key))
@@ -410,18 +528,26 @@ class Engine:
     # ---------- 商店配装 ----------
 
     def _reset_item_sets(self):
-        self._item_set_round = object()
+        self._item_set_ticket = object()
+        self._item_set_retries = {}
         self._item_set_suppressed = False
         self._item_set_last = None
         self._item_set_candidate = None
-        self.state["item_set_status"] = None
+        self.state.update(item_set_status=None, item_set_ok=None)
+        self._clear_import_coverage()
+
+    def _clear_import_coverage(self):
+        self._imported_playstyles = None
+        self.state.update(imported_hero_id=None,
+                          imported_style_keys=frozenset(), imported_set_count=0, imported_styles={})
 
     def _auto_item_set_hero(self):
         """持锁核对选人身份，普通大厅、手选其他英雄或本人英雄未定时不写入。"""
         cs = self.state.get("champ_select")
         hid = self.state.get("hero_id")
         if (not self._stop.is_set() and self.settings.client_data_enabled and self.settings.item_set_auto_import
-                and not self._item_set_suppressed and self.state["phase"] == "client"
+                and not self._item_set_suppressed and self.state["phase"] == "client" and self._mode_allowed()
+                and not self._launch_until and not (cs and "session_id" in cs and not self._lcu)
                 and cs and hid and cs.get("mine") == hid and hid in self.store.heroes):
             return hid
         return None
@@ -433,6 +559,9 @@ class Engine:
             if not hid or (self._item_set_pending and not self._item_set_pending.done()):
                 return
             now = time.monotonic()
+            failures, due = self._item_set_retries.get(hid, (0, 0))
+            if failures >= 3 or now < due:
+                return
             if not self._item_set_candidate or self._item_set_candidate[0] != hid:
                 self._item_set_candidate = (hid, now)
             styles = self._current_playstyles()
@@ -441,15 +570,22 @@ class Engine:
             # 流派是不可变数据类，直接按内容比较，后台换成真实数据时会再同步一次。
             if self._item_set_last == (hid, styles):
                 return
-            self._item_set_pending = self._item_set_pool.submit(self._import_item_sets, hid, self._item_set_round)
+            self._item_set_pending = self._item_set_pool.submit(self._import_item_sets, hid, self._item_set_ticket, True)
             return self._item_set_pending
 
-    def _import_item_sets(self, hid, auto_round=None):
+    def _import_item_sets(self, hid, ticket, automatic=False):
         def can_write():
             with self._lock:
                 if self._stop.is_set() or not self.settings.client_data_enabled:
                     return False
-                return auto_round is None or (auto_round is self._item_set_round and self._auto_item_set_hero() == hid)
+                if ticket is not self._item_set_ticket or self.state.get("hero_id") != hid:
+                    return False
+                if not automatic:
+                    return True
+                # 只放行选人最后一刻已经提交的本人任务，加载期不创建新任务。
+                return self._auto_item_set_hero() == hid or (
+                    self._launch_hero == hid and self._launch_until > time.monotonic()
+                    and self.settings.item_set_auto_import and not self._item_set_suppressed and self._mode_allowed())
 
         if not can_write():
             return False, "选人读取已关闭或当前选人已变化"
@@ -463,15 +599,33 @@ class Engine:
         if not styles or styles.hero_id != hid:
             return False, "暂时没有该英雄的流派配装"
         with self._lock:
-            if not can_write() or (auto_round is not None and self._item_set_last == (hid, styles)):
+            if not can_write() or (automatic and self._item_set_last == (hid, styles)):
                 return False, "已跳过重复或过期的配装"
             # 读取期间可能关掉开关或切换英雄，被撤销的任务不能占用去重记录。
             self._item_set_last = None
         ok, message = lcu.sync_item_sets(hid, hero["name"], styles, can_write=can_write)
         with self._lock:
             if can_write() and self.state["hero_id"] == hid:
-                self._item_set_last = (hid, styles)
-                self.state["item_set_status"] = (hid, message)
+                if ok:
+                    if self.state["phase"] == "client" and (
+                            self._launch_hero == hid or (self.state.get("champ_select") or {}).get("mine") == hid):
+                        from .item_sets import imported_styles
+                        names = imported_styles(hid, hero["name"], styles)
+                        self._imported_playstyles = styles
+                        self.state.update(imported_hero_id=hid, imported_style_keys=frozenset(names),
+                                          imported_set_count=len(names), imported_styles=names)
+                    self._item_set_last = (hid, styles)
+                    self._item_set_retries.pop(hid, None)
+                else:
+                    # 每轮每个英雄最多自动重试两次，不重放未确认的写入或并发冲突。
+                    count = self._item_set_retries.get(hid, (0, 0))[0] + 1
+                    if message == lcu.UNCONFIRMED:
+                        # 无法确认商店最终内容时，旧的成功记录也不能再用于抑制出装提示。
+                        self._clear_import_coverage()
+                    if message in (lcu.UNCONFIRMED, lcu.CONFLICT):
+                        count = 3
+                    self._item_set_retries[hid] = (count, time.monotonic() + 2.)
+                self.state.update(item_set_status=(hid, message), item_set_ok=ok)
         return ok, message
 
     def _submit_item_set_action(self, action, on_done):
@@ -486,22 +640,59 @@ class Engine:
         return self._item_set_pool.submit(run)
 
     def import_item_sets_async(self, hero_id, on_done=None):
-        return self._submit_item_set_action(lambda: self._import_item_sets(str(hero_id)), on_done)
+        ticket = self._item_set_ticket
+
+        def run():
+            hid = str(hero_id)
+            try:
+                ok, message = self._import_item_sets(hid, ticket)
+            except Exception:
+                ok, message = False, "商店配装操作失败，请稍后重试"
+            with self._lock:
+                if ticket is self._item_set_ticket and self.state.get("hero_id") == hid:
+                    self.state.update(item_set_status=(hid, message), item_set_ok=ok)
+            return ok, message
+        return self._submit_item_set_action(run, on_done)
 
     def clear_item_sets_async(self, on_done=None):
         # 清除是用户显式操作，不受读取开关限制。先撤销当前轮次的后台写入资格。
         with self._lock:
-            self._item_set_suppressed = bool(self.state.get("champ_select") or self._lcu_session)
-            self._item_set_last = None
-            self.state["item_set_status"] = None
+            self._reset_item_sets()
+            self._item_set_suppressed = bool(self.state.get("champ_select") or self._lcu_session or self._launch_hero)
         return self._submit_item_set_action(lcu.remove_item_sets, on_done)
 
     # ---------- 玩家操作 ----------
 
-    def set_hero(self, hero_key) -> None:
+    def search_hero(self, hero_key):
+        """局外搜索只预览，局内搜索用于手动纠偏。"""
+        hid = self.store.resolve_hero(hero_key)
+        if not hid:
+            return False
+        self.set_hero(hid, preview=self.state["phase"] != "ingame")
+        return True
+
+    def set_hero(self, hero_key, *, preview=False) -> None:
         hid = self.store.resolve_hero(hero_key) if hero_key else None
-        self._manual_hero = hid is not None
-        self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
+        with self._lock:
+            if preview and hid and self.state["phase"] != "ingame" and (
+                    self.state.get("champ_select") or self._launch_hero):
+                self.state.update(preview_hero_id=hid if hid != self.state.get("hero_id") else None,
+                                  preview_style=None)
+                threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
+                return
+            if not hero_key and self.state.get("preview_hero_id"):
+                self.state.update(preview_hero_id=None, preview_style=None)
+                return
+            self.state.update(preview_hero_id=None, preview_style=None)
+            self._manual_hero = hid is not None and not preview
+            source = ("preview" if preview else "manual") if hid else None
+            if not hero_key:
+                if self.state["phase"] == "ingame":
+                    hid, source = self._live_hero, "liveclient"
+                else:
+                    hid = (self.state.get("champ_select") or {}).get("mine") or self._launch_hero
+                    source = "lcu" if self._lcu or self._launch_hero else "ocr"
+            self._set(hero_id=hid, hero_source=source if hid else None, hero_candidates=[])
         if hid:
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
         self._reevaluate()
@@ -586,6 +777,13 @@ class Engine:
     # ---------- 数据 ----------
 
     def _data_loop(self) -> None:
+        if getattr(self.store, "defer_dataset", False):
+            try:
+                self.store.load_initial_dataset()
+                self._panel_cache = (None, None)
+                self._reevaluate()
+            except Exception:
+                log.exception("初始数据加载失败，继续尝试后台刷新")
         self._warm_up()
         while not self._stop.is_set():
             self._data_wake.clear()
@@ -730,7 +928,7 @@ class Engine:
 
         if phase == "ingame":
             return 2.0
-        if phase == "client" and win.is_foreground(client):
+        if phase == "client" and self._mode_allowed() and win.is_foreground(client):
             self._champ_select_scan(client)
             # 画面没变的位置直接复用上次结果，所以可以扫得很勤
             return (0.5 if self.state["champ_select"] else 1.0) * self.settings.speed_factor
@@ -740,7 +938,7 @@ class Engine:
 
     def _set_hero_auto(self, hid: str, source: str) -> None:
         with self._lock:
-            if self._manual_hero or (source == "ocr" and self._lcu):
+            if self._manual_hero or (source == "ocr" and (self._lcu or self.state.get("hero_source") == "preview")):
                 return
             changed = self.state["hero_id"] != hid
             self._set(hero_id=hid, hero_source=source)
@@ -793,7 +991,7 @@ class Engine:
         self._set(champ_select=cs or None)
         if cs is False:  # 不在选英雄界面
             return
-        if self._manual_hero:
+        if self._manual_hero or self.state.get("hero_source") == "preview":
             return
         if cs and cs.get("mine"):
             self._set_hero_auto(cs["mine"], "ocr")
@@ -909,10 +1107,12 @@ class Engine:
             self._last_eval_log = None
             self._evaluation_revision += 1
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[], selected_style=None, manual_lock=False,
+                              preview_hero_id=None, preview_style=None,
                               offer=None, evaluation=None)
 
     def _on_game_end(self) -> None:
         self._clear_selection()
+        self.state["vision"]["blank"] = None
         if self._detector is not None:
             self._detector.clear_tracking()
         self._cs_memo = None  # 选人缓存按截图尺寸分开存；改过窗口大小的旧尺寸不留到下一局
@@ -1117,7 +1317,7 @@ class Engine:
         known_seen = False  # 这局有一段时间按“位置都认出过”不定时兜底
         while not self._stop.is_set():
             self._sync_vision_thread()
-            if self.state["phase"] != "ingame":
+            if self.state["phase"] != "ingame" or not self._mode_allowed():
                 if game_at is not None and known_seen and not game_hit:
                     # 1.3.1：不定时兜底的一局整局没认出：下一局照原来的节奏兜底，认出一次后再停
                     if not getattr(self, "_known_missed", False):
@@ -1306,7 +1506,7 @@ class Engine:
         with self._lock:
             current = self.state.get("offer")
             if context[0] == getattr(self, "_scan_epoch", 0) or (current or {}).get("_scan_context") == context:
-                self.state.update(offer=None, evaluation=None)
+                self.state.update(offer=None, evaluation=None, offer_visible=False)
         now = time.monotonic()
         if now - getattr(self, "_scan_discard_logged_at", float("-inf")) >= 60:
             self._scan_discard_logged_at = now
@@ -1333,8 +1533,10 @@ class Engine:
             frame = capture.grab(rect if full else det.strip_rect(rect))
             captured = time.perf_counter()
             blank = check_blank and capture.is_blank(frame)
-            if check_blank:
-                self.state["vision"]["blank"] = blank
+            # 独立扫描诊断也可脱离常驻引擎运行，不依赖健康状态字典。
+            vision = getattr(self, "state", {}).get("vision")
+            if vision is not None and (check_blank or (vision.get("blank") is not False and not capture.is_blank(frame))):
+                vision["blank"] = blank
             if blank:
                 outcome = "blank"
             else:
@@ -1452,13 +1654,15 @@ class Engine:
         with self._lock:
             prev = self.state.get("offer")
             if offer is None:
-                if prev and self.state.get("phase") == "ingame" and hasattr(self, "_match"):
+                if (prev or self.state.get("offer_visible")) and self.state.get("phase") == "ingame" and hasattr(self, "_match"):
                     self._match.first_offer_closed()
                 self._evaluation_revision += 1
-                self.state.update(offer=None, evaluation=None)
+                self.state.update(offer=None, evaluation=None, offer_visible=False)
                 return
-            if self.state["phase"] != "ingame" or (context and context[0] != getattr(self, "_scan_epoch", 0)):
+            if (self.state["phase"] != "ingame" or not self._mode_allowed()
+                    or (context and context[0] != getattr(self, "_scan_epoch", 0))):
                 return  # 这帧识别完成时已经退出对局，不再发布旧卡片。
+            self.state["offer_visible"] = True
             if getattr(offer, "group_changed", False):
                 self._evaluation_revision += 1
                 self.state.update(offer=None, evaluation=None)

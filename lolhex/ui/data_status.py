@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from html import escape
 
+from ..update import _PRE, version_key
+
 
 def _bjt(value, fmt="%m-%d"):
     try:
@@ -24,7 +26,10 @@ def data_status_html(d):
         day = _bjt(d.get("dataset_snapshot"))
         if day:
             parts.append(f"截至 {day}")
-        if d.get("patch") and d.get("dataset_patch") and d["patch"] != d["dataset_patch"]:
+        versions = [v.strip() if isinstance(v, str) else "" for v in (d.get("patch"), d.get("dataset_patch"))]
+        game, stats = [version_key(v) if len(v) <= 40 and "." in v and _PRE.fullmatch(v) else ()
+                       for v in versions]
+        if game and stats and game > stats:
             parts.append(f"游戏已更新到 {d['patch']}，统计数据还没更新")
     if d.get("event_fallback") and d.get("event_label"):
         parts.append(f"{d['event_label']}的数据还没出，先用常规")

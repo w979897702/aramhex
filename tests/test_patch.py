@@ -79,7 +79,7 @@ def test_manifest_checks(tmp_path, bad):
 
 
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, signed_metadata):
     root = tmp_path / "srv"
     root.mkdir()
     handler = functools.partial(SimpleHTTPRequestHandler, directory=str(root))

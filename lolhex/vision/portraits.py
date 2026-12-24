@@ -141,6 +141,7 @@ class IconBank:
     @classmethod
     def from_dir(cls, folder: Path, heroes: dict[str, dict], extra: dict[str, np.ndarray] | None = None) -> "IconBank":
         """folder 里是腾讯头像缓存（{alias}.png），缺的用内置的；extra 是拳头客户端头像（client_icons()），只取 heroes 里有的英雄。"""
+        global _hero_icons
         icons: dict[str, list[np.ndarray]] = {}
         bundled = hero_icons()
         for hid, h in heroes.items():
@@ -153,17 +154,21 @@ class IconBank:
                 icons.setdefault(hid, []).append(img)
             if extra and hid in extra:
                 icons.setdefault(hid, []).append(extra[hid])
-        return cls(icons)
+        bank = cls(icons)
+        if _hero_icons is bundled:
+            _hero_icons = None  # 特征矩阵已独立存储，释放头像原始字节。
+        return bank
 
 
 CLIENT_ICONS = Path(__file__).resolve().parent.parent / "data" / "client_icons.json"
 HERO_ICONS = Path(__file__).resolve().parent.parent / "data" / "hero_icons.json"
 _hero_icons: dict[str, bytes] | None = None
+_hero_aliases: frozenset[str] | None = None
 
 
 def hero_icons(path: Path = HERO_ICONS) -> dict[str, bytes]:
     """内置的腾讯头像 {alias: PNG 原始字节}；文件没有或坏了就返回空（全靠下载）。读一次就记住。"""
-    global _hero_icons
+    global _hero_icons, _hero_aliases
     if _hero_icons is not None and path == HERO_ICONS:
         return _hero_icons
     import base64
@@ -176,6 +181,7 @@ def hero_icons(path: Path = HERO_ICONS) -> dict[str, bytes]:
         out = {}
     if path == HERO_ICONS:
         _hero_icons = out
+        _hero_aliases = frozenset(out)
     return out
 
 
@@ -200,7 +206,8 @@ def ensure_icons(folder: Path, heroes: dict[str, dict]) -> int:
     """下载缺少的英雄头像（内置里已有的不下），返回新下载的数量。失败的下次再试。"""
     from ..data import http
     folder.mkdir(parents=True, exist_ok=True)
-    bundled = hero_icons()
+    # 按小时检查缺失头像时仅需要别名，避免再次常驻整份 PNG 数据。
+    bundled = _hero_aliases if _hero_aliases is not None else hero_icons().keys()
     n = 0
     for h in heroes.values():
         alias, url = h.get("alias"), h.get("icon")

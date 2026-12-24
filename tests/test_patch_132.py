@@ -81,7 +81,7 @@ class Server:
 
 
 @pytest.fixture
-def srv(tmp_path):
+def srv(tmp_path, signed_metadata):
     root = tmp_path / "srv"
     root.mkdir()
     s = Server(root)

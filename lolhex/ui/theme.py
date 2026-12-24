@@ -33,6 +33,10 @@ QMainWindow#main, QDialog { background: %(BG)s; }
 QMainWindow#main QWidget, QDialog QWidget, QMenu#tray { font-family: %(FONTS)s; font-size: 13px; }
 QMainWindow#main QWidget#page, QMainWindow#main QScrollArea, QMainWindow#main QWidget#qt_scrollarea_viewport { background: transparent; }
 QMainWindow#main QLabel, QDialog QLabel, QMainWindow#main QCheckBox { color: %(TEXT)s; background: transparent; }
+QMainWindow#main QWidget#preferences { background: transparent; }
+QMainWindow#main QWidget#preferences QLabel#section { color: %(ACCENT_DARK)s; font-weight: 600; }
+QMainWindow#main QWidget#preferences QComboBox, QMainWindow#main QWidget#preferences QPushButton {
+    min-height: 17px; padding-top: 2px; padding-bottom: 2px; }
 QMainWindow#main QLabel[muted="true"] { color: %(MUTED)s; }
 QMainWindow#main QFrame#card { background: %(CARD)s; border: 1px solid %(LINE)s; border-radius: 10px; }
 QMainWindow#main QFrame#footer { background: #f7f9fc; border: 1px solid %(LINE)s; border-radius: 8px; }

@@ -335,6 +335,8 @@ def test_first_run_bank_ready_without_download(tmp_path, monkeypatch):
     assert portraits.ensure_icons(folder, heroes) == 0
     bank = portraits.IconBank.from_dir(folder, heroes)
     assert len(bank) == len(heroes)
+    assert portraits._hero_icons is None
+    assert portraits.ensure_icons(folder, heroes) == 0 and portraits._hero_icons is None
     # 拿内置头像缩成预选栏大小，认回原来的英雄
     for hid in ("0", str(len(aliases) // 2), str(len(aliases) - 1)):
         im = cv2.imdecode(np.frombuffer(portraits.hero_icons()[heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)

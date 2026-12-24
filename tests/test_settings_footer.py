@@ -86,8 +86,47 @@ def test_default_window_shows_every_setting_without_scrolling(mw):
     settle()
     form = mw.tabs.widget(2).findChild(QtWidgets.QScrollArea)
     assert form.verticalScrollBar().maximum() == 0
-    for widget in (mw.set_lang, mw.corner_hint, mw.set_badge, mw.badge_preview, mw.set_usage, mw.btn_check):
+    assert not form.horizontalScrollBar().maximum()
+    assert not mw.centralWidget().horizontalScrollBar().maximum()
+    assert not mw.centralWidget().verticalScrollBar().maximum()
+    assert mw.set_update_mirror.mapTo(mw, QPoint(0, mw.set_update_mirror.height())).y() < mw.about_label.mapTo(mw, QPoint()).y()
+    for widget in (mw.set_assist_mode, mw.set_update_mirror, mw.set_lang, mw.corner_hint, mw.set_badge, mw.badge_preview, mw.set_usage, mw.btn_check):
         fully_visible(widget)
+
+
+def test_local_diagnostics_controls_and_redaction(mw, tmp_path, monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtGui import QDesktopServices
+
+    mw.resize(700, 820)
+    mw.tabs.setCurrentIndex(2)
+    mw.engine.settings.update_mirror = "https://private.example/"
+    mw.engine._set(phase="client", lcu_status="permission_denied")
+    mw.refresh()
+    settle()
+    assert mw.tabs.widget(2).findChild(QtWidgets.QScrollArea).verticalScrollBar().maximum() == 0
+    fully_visible(mw.btn_diagnostics)
+    fully_visible(mw.btn_check)
+    assert "权限不足" in mw.status.toolTip() and mw.status.text().count("●") == 5
+    header = "2026-12-12 10:20:30,000 INFO lolhex.engine: "
+    private = "姓名#1234 token=private https://private.example/"
+    (tmp_path / "aramhex.log").write_text(header + "运行资源：已运行=2小时 " + private + "\n" +
+                                          header + private + "\n", encoding="utf8")
+    export = tmp_path / "诊断.zip"
+    opened, copied = [], []
+    from types import SimpleNamespace
+    monkeypatch.setattr(QtWidgets.QApplication, "clipboard", lambda: SimpleNamespace(setText=copied.append))
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (str(export), ""))
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    actions = mw.btn_diagnostics.menu().actions()
+    for action in actions:
+        action.trigger()
+    assert len(copied) == 1 and "自定义加速" in copied[0] and "private" not in copied[0]
+    assert opened and export.exists()
+    with ZipFile(export) as archive:
+        assert archive.namelist() == ["诊断摘要.txt", "运行日志.txt"]
+        events = archive.read("运行日志.txt").decode()
+        assert "已运行=2小时" in events and "private" not in events and "姓名" not in events
 
 
 def test_scrolling_form_does_not_move_footer(mw):
@@ -175,10 +214,37 @@ def test_local_options_persist_and_clear_data(mw):
     sample = LiveSnapshot("Teemo", 42, 301, 4, False, (3070,), "ARAM")
     e._publish_live(e._poll_context("ingame"), sample)
     assert e.snapshot()["owned_items"] == (3070,)
-    for key in ("death_auto_show", "shop_auto_show", "client_data_enabled", "match_data_enabled"):
+    assert mw.set_assist_mode.currentData() == "smart"
+    mw.set_assist_mode.setCurrentIndex(mw.set_assist_mode.findData("manual"))
+    assert Settings.load().overlay_assist_mode == "manual"
+    assert not Settings.load().shop_auto_show and not Settings.load().death_auto_show
+    for key in ("client_data_enabled", "match_data_enabled"):
         box = mw.local_options[key]
         assert box.isChecked()
         box.click()
         assert not getattr(Settings.load(), key)
-    assert not mw.local_options["death_auto_show"].isEnabled()
+    assert not mw.local_options["item_set_auto_import"].isEnabled()
     assert not e.snapshot()["owned_items"] and not e.snapshot()["live_connected"]
+
+
+def test_onboarding_offer_and_search(mw, monkeypatch):
+    monkeypatch.setattr(mw.engine, "_prefetch_hero", lambda hid: None)
+    assert mw.welcome.isVisible() and mw.status.wordWrap()
+    mw.search.setText("没有这位英雄xyz")
+    mw._search_pick()
+    assert mw.search_feedback.isVisible()
+    mw.example.click()
+    settle()
+    assert mw.engine.snapshot()["hero_id"] == "17" and mw.welcome.isHidden()
+    assert mw.build_widget.scroll is None
+    mw.tabs.setCurrentIndex(1)
+    mw._render_offer({"advice": "可选", "slots": [
+        {"index": i, "name": "测试", "verdict": "ok"} for i in range(4)]}, True)
+    settle()
+    for i, card in enumerate(mw.offer_frames):
+        assert mw.offer_grid.itemAtPosition(*divmod(i, 2)).widget() == card
+        fully_visible(card)
+    mw._render_offer(None, True)
+    settle()
+    assert mw.offer_frames[3].isHidden() and mw._offer_columns == 3
+    assert [mw.offer_grid.itemAtPosition(0, i).widget() for i in range(3)] == mw.offer_frames[:3]

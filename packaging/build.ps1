@@ -1,12 +1,12 @@
 # 打包：PyInstaller 生成程序目录 → GUI 自检 → package.ps1 出 Inno Setup 安装版 + 便携版 ZIP + SHA256SUMS.txt。
-# 用法（PowerShell 7）：pwsh -NoProfile -File packaging/build.ps1 [-PythonExe <python>] [-InnoCompiler <ISCC.exe>] [-PortableOnly] [-TestTag test.1] [-Official]
+# 用法（PowerShell 7）：pwsh -NoProfile -File packaging/build.ps1 [-PythonExe <python>] [-InnoCompiler <ISCC.exe>] [-PortableOnly] [-TestTag test.1] [-Official] [-ReleaseOut <输出目录>]
 # -Official：打官方包，lolhex 里必须先放好官方模块（不公开，见 lolhex/official.py）；缺了、坏了都不出包
 # -PortableOnly：只出便携版（测试版自己用，不需要 Inno Setup）
 # -TestTag：测试包一定要带，版本号变成「1.1.3-test.1」，比正式版 1.1.3 旧，正式版一发就会提示更新。
 #           测试包自动附带空的 debug.txt，解压运行即开启详细日志和自动截图。
 #           以前测试包和正式版同号，测过的人收不到正式版的更新提示（1.1.2 正式发布时有 32 台）
 # 输出：build/release/AramHex-Setup-<版本>.exe、AramHex-Portable-<版本>.zip、SHA256SUMS.txt
-param([string]$PythonExe, [string]$InnoCompiler, [switch]$PortableOnly, [string]$TestTag, [switch]$Official, [string]$Terms)
+param([string]$PythonExe, [string]$InnoCompiler, [switch]$PortableOnly, [string]$TestTag, [switch]$Official, [string]$Terms, [string]$ReleaseOut)
 $ErrorActionPreference = 'Stop'
 $env:PYTHONUTF8 = '1'  # 控制台不是 UTF-8 时（如 GitHub 的 Windows 构建机）输出中文也不能崩
 $root = Split-Path -Parent $PSScriptRoot
@@ -15,7 +15,7 @@ Set-Location $root
 $py = if ($PythonExe) { (Get-Command $PythonExe).Source } else { Join-Path $root '.venv\Scripts\python.exe' }
 if (-not (Test-Path $py)) { throw "缺少 Python：先运行 python -m venv .venv 并安装 requirements-build.txt" }
 & $py -m PyInstaller --version
-if ($LASTEXITCODE) { throw '缺少 PyInstaller：pip install -r requirements-build.txt' }
+if ($LASTEXITCODE) { throw '缺少 PyInstaller：pip install --no-deps -r requirements-build.txt' }
 
 # 测试标记、官方标记写进 lolhex/_build.py（不进仓库）；都不带时删掉上次留下的，免得正式包带上测试号
 $buildInfo = Join-Path $root 'lolhex\_build.py'
@@ -48,6 +48,8 @@ if (-not $TestTag) {
     if ($LASTEXITCODE) { throw '发版检查没通过，不能打正式包（原因见上面几行）' }
 }
 
+$originalSeed = $env:PYTHONHASHSEED
+$originalEpoch = $env:SOURCE_DATE_EPOCH
 $originalPath = $env:PATH
 $originalPythonPath = $env:PYTHONPATH
 $originalPyinstallerConfig = $env:PYINSTALLER_CONFIG_DIR
@@ -55,6 +57,8 @@ try {
     $basePython = (& $py -c 'import sys; print(sys.base_prefix)').Trim()
     $env:PATH = @((Split-Path $py), $basePython, (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) -join ';'
     $env:PYTHONPATH = $null
+    $env:PYTHONHASHSEED = '0'
+    $env:SOURCE_DATE_EPOCH = '1704067200'
     $env:PYINSTALLER_CONFIG_DIR = Join-Path $root 'build\pyinstaller-cache'
     Push-Location packaging
     try {
@@ -62,12 +66,18 @@ try {
         $code = $LASTEXITCODE
     } finally { Pop-Location }
 } finally {
+    $env:PYTHONHASHSEED = $originalSeed
+    $env:SOURCE_DATE_EPOCH = $originalEpoch
     $env:PATH = $originalPath
     $env:PYTHONPATH = $originalPythonPath
     $env:PYINSTALLER_CONFIG_DIR = $originalPyinstallerConfig
 }
 if ($code) { throw 'PyInstaller 打包失败' }
 $dist = Join-Path $root 'build\dist\AramHex'
+
+foreach ($file in @('AramHex.pkg', '_internal\lolhex\engine.pyc', '_internal\lolhex\__init__.pyc')) {
+    if (!(Test-Path -LiteralPath (Join-Path $dist $file) -PathType Leaf)) { throw "业务模块拆分失败，缺少 $file" }
+}
 
 # 真实 Windows 窗口插件下跑一遍 Qt（QtCore/Gui/Widgets/Network），再跑一遍 OpenCV 和文字识别
 $report = Join-Path $root 'build\gui-smoke.json'
@@ -86,7 +96,8 @@ if ($TestTag) {
 }
 
 # 安装版、便携版、校验和：和正式包共用一个脚本
-$package = @{ Dist = $dist; Version = $version; Out = (Join-Path $root 'build\release'); PythonExe = $py }
+if (!$ReleaseOut) { $ReleaseOut = Join-Path $root 'build\release' }
+$package = @{ Dist = $dist; Version = $version; Out = $ReleaseOut; PythonExe = $py }
 if ($InnoCompiler) { $package.InnoCompiler = $InnoCompiler }
 if ($PortableOnly) { $package.PortableOnly = $true }
 if ($Terms) { $package.Terms = $Terms }

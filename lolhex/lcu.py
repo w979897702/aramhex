@@ -13,15 +13,18 @@ from functools import cache
 from http.client import HTTPException
 from pathlib import Path
 
-from .item_sets import build_item_sets, clear_item_sets, merge_item_sets
+from .item_sets import build_item_sets, merge_item_sets, unchanged_player_sets, verify_item_sets
 from .liveclient import LiveClientPoller, _local_connection, _local_get
 from .vision import window
 
 PHASE = "/lol-gameflow/v1/gameflow-phase"
+FLOW = "/lol-gameflow/v1/session"
 SESSION = "/lol-champ-select/v1/session"
 SUMMONER = "/lol-summoner/v1/current-summoner"
 _CLIENT_IMAGES = ("leagueclientux.exe", "leagueclient.exe")
 _item_set_lock = threading.Lock()
+UNCONFIRMED = "客户端配装写入未确认，请检查客户端后再手动导入"
+CONFLICT = "客户端配装正在变化，本次未写入，请稍后手动重试"
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +39,42 @@ class LcuChampSelect:
     team: tuple[str, ...]
     bench: tuple[str, ...]
     session_id: str
+    game_mode: str = ""
+    map_id: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class LcuPhase:
+    phase: str
+
+
+def target_mode(game_mode="", map_id=0) -> bool | None:
+    """已知模式优先，未知时用明确的地图编号兜底。"""
+    mode = str(game_mode).strip().upper()
+    if mode in ("CLASSIC", "CHERRY", "URF", "ARURF", "ONEFORALL", "NEXUSBLITZ",
+                "PRACTICETOOL", "SWIFTPLAY", "TUTORIAL") or mode.startswith("TFT"):
+        return False
+    if mode.startswith(("ARAM", "KIWI")):
+        return True
+    if map_id == 12:
+        return True
+    return False if map_id in (11, 21, 22, 30) else None
+
+
+def _flow_mode(data):
+    def obj(value):
+        return value if isinstance(value, dict) else {}
+
+    data = obj(data)
+    game = obj(data.get("gameData"))
+    arena = obj(data.get("map"))
+    queue = obj(game.get("queue"))
+    for source in (queue, arena, game, data):
+        mode = source.get("gameMode")
+        if isinstance(mode, str) and mode:
+            break
+    mid = arena.get("id") or arena.get("mapId") or game.get("mapId") or queue.get("mapId") or data.get("mapId")
+    return mode if isinstance(mode, str) else "", int(mid) if re.fullmatch("[0-9]{1,6}", str(mid)) else 0
 
 
 def _champ_id(value):
@@ -235,7 +274,7 @@ def parse_cmdline_credentials(cmdline: str) -> LcuCredentials | None:
 
 
 def client_credentials() -> LcuCredentials | None:
-    """只有缺失或确为零字节的锁文件允许回退，校验失败不能绕过。"""
+    """只在当前客户端的普通锁文件缺失、空白或不可读取时尝试备用入口。"""
     pid = _client_pid()
     if not pid:
         return None
@@ -252,7 +291,17 @@ def client_credentials() -> LcuCredentials | None:
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             return None
         if info.st_size:
-            return _credentials(lock)
+            try:
+                return _credentials(lock)
+            except OSError as exc:
+                # 共享冲突和读取权限不足时仍只使用已核验的当前窗口，不提升权限。
+                if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) not in (32, 33):
+                    raise
+                alternate = _process_cmdline(pid)
+                result = parse_cmdline_credentials(alternate) if alternate else None
+                if not result:
+                    raise PermissionError from None
+                return result
     cmd = _process_cmdline(pid)
     return parse_cmdline_credentials(cmd) if cmd else None
 
@@ -307,23 +356,38 @@ def _write_item_sets(sets, creds, can_write=None):
             sid = current_summoner_id(conn)
             path = f"/lol-item-sets/v1/item-sets/{sid}/sets"
             existing = _local_get(conn.port, path, conn.headers)
-            if sets:
+            for _ in range(2):
                 payload = merge_item_sets(existing, sets)
-            else:
-                payload = clear_item_sets(existing)
-                if payload["itemSets"] == existing["itemSets"]:
+                if can_write is not None and not can_write():
+                    return False, "已取消本次导入"
+                if not sets and payload["itemSets"] == existing["itemSets"]:
                     return True, "没有需要清除的助手配装"
+                latest = _local_get(conn.port, path, conn.headers)
+                if not isinstance(latest, dict) or existing.get("accountId") != latest.get("accountId"):
+                    return False, CONFLICT
+                if unchanged_player_sets(existing, latest):
+                    payload = merge_item_sets(latest, sets)
+                    break
+                existing = latest
+            else:
+                return False, CONFLICT
         except (OSError, HTTPException, ValueError, TypeError, RecursionError):
             return False, "无法读取客户端配装，未写入任何方案"
-        # 两次读取期间可能已经换英雄、进入加载画面或关掉自动导入。
+        # 重新合并期间可能换英雄或关掉自动导入。
         if can_write is not None and not can_write():
             return False, "已取消本次导入"
         try:
-            if _put_item_sets(conn, path, payload):
-                return True, f"已导入 {len(sets)} 套流派配装到商店" if sets else "已清除助手配装"
+            _put_item_sets(conn, path, payload)
         except (OSError, HTTPException, ValueError, TypeError, RecursionError):
             pass  # 异常可能含本机请求信息，不记录原文
-        return False, "客户端配装写入未确认，请检查客户端"
+        # 即使 PUT 超时，写入也可能已经成功。只读回核实，绝不盲重放或回滚整表。
+        try:
+            actual = _local_get(conn.port, path, conn.headers)
+            if isinstance(actual, dict) and verify_item_sets(payload, actual):
+                return True, f"已导入 {len(sets)} 套流派配装到商店" if sets else "已清除助手配装"
+        except (OSError, HTTPException, ValueError, TypeError, KeyError, RecursionError):
+            pass
+        return False, UNCONFIRMED
 
 
 def sync_item_sets(hero_id, hero_name, styles, creds=None, *, can_write=None) -> tuple[bool, str]:
@@ -339,9 +403,53 @@ def remove_item_sets(creds=None) -> tuple[bool, str]:
 
 class LcuPoller(LiveClientPoller):
     interval = .6
+    status = "not_running"
+    _pid = None
+    _creds = None
+
+    def close(self):
+        super().close()
+        self._pid = self._creds = None
+        self.interval = .6
+
+    def _get(self, path):
+        return self.session.get(self._creds.port, path, self._creds.headers)
 
     def read(self):
+        self.status = "api_error"
         try:
-            return _read_selection(client_credentials())
-        except OSError:
-            return None
+            pid = _client_pid()
+            if not pid or pid != self._pid:
+                self.close()
+            if not pid:
+                self.status = "not_running"
+                return None
+            if self._creds is None:
+                creds = client_credentials()
+                if not creds or pid != _client_pid():
+                    return None
+                self._pid, self._creds = pid, creds
+            phase = self._get(PHASE)
+            if not isinstance(phase, str) or not phase:
+                raise ValueError("客户端阶段异常")
+            if phase != "ChampSelect":
+                self.interval = 2.5
+                self.status = "connected"
+                return LcuPhase(phase)
+            self.interval = .6
+            selected = parse_select(self._get(SESSION))
+            if selected is None:
+                raise ValueError("选人数据未就绪")
+            try:
+                mode, mid = _flow_mode(self._get(FLOW))
+            except (OSError, HTTPException, ValueError):
+                self.session.close()
+                mode, mid = "", 0
+            self.status = "connected"
+            return LcuChampSelect(selected.mine, selected.team, selected.bench, selected.session_id, mode, mid)
+        except PermissionError:
+            self.status = "permission_denied"
+        except (OSError, HTTPException, ValueError):
+            pass
+        self.close()
+        return None

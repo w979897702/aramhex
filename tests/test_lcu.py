@@ -111,14 +111,58 @@ def test_poll_with_missing_or_empty_file(fake_client, missing, monkeypatch):
         lock.write_bytes(b"")
         assert lcu.read_selection(lock) is None
         cmd.assert_not_called()
-    get = Mock(side_effect=["ChampSelect", selection()])
-    monkeypatch.setattr(lcu, "_local_get", get)
+    get = Mock(side_effect=["ChampSelect", selection(), {"map": {"id": 12, "gameMode": "ARAM"}}])
     poll = lcu.LcuPoller(lambda: 1, lambda *_: None, Event())
+    monkeypatch.setattr(poll.session, "get", get)
     assert poll.read().mine == "17"
     cmd.assert_called_once_with(42)
-    assert [call.args[:2] for call in get.call_args_list] == [(8508, lcu.PHASE), (8508, lcu.SESSION)]
+    assert [call.args[:2] for call in get.call_args_list] == [(8508, lcu.PHASE), (8508, lcu.SESSION), (8508, lcu.FLOW)]
+    poll.close()
     cmd.side_effect = PermissionError
-    assert poll.read() is None and get.call_count == 2
+    assert poll.read() is None and get.call_count == 3
+
+
+def test_poll_connection_reuse_and_intervals(fake_client, monkeypatch):
+    _, cmd = fake_client
+    poll = lcu.LcuPoller(lambda: 1, lambda *_: None, Event())
+    get = Mock(side_effect=["Lobby", "ChampSelect", selection(), {"map": {"id": 11, "gameMode": "CLASSIC"}},
+                            OSError(), "Lobby"])
+    monkeypatch.setattr(poll.session, "get", get)
+    assert poll.step() == 2.5
+    assert poll.step() == .6
+    assert cmd.call_count == 1
+    assert poll.step() == 1.2 and poll.status == "api_error"
+    assert poll.step() == 2.5 and cmd.call_count == 2
+    monkeypatch.setattr(lcu, "_client_pid", lambda: None)
+    assert poll.read() is None and poll.status == "not_running"
+    assert poll._creds is None
+
+
+def test_unreadable_regular_lockfile_fallback(fake_client, monkeypatch):
+    lock, cmd = fake_client
+    lock.write_bytes(b"unreadable")
+    monkeypatch.setattr(lcu, "_credentials", Mock(side_effect=PermissionError()))
+    assert lcu.client_credentials().port == 8508
+    cmd.return_value = None
+    poll = lcu.LcuPoller(lambda: 1, lambda *_: None, Event())
+    assert poll.read() is None and poll.status == "permission_denied"
+
+
+def test_flow_failure_only_closes_session(fake_client, monkeypatch):
+    _, cmd = fake_client
+    poll = lcu.LcuPoller(lambda: 1, lambda *_: None, Event())
+    get = Mock(side_effect=["ChampSelect", selection(), OSError(), "ChampSelect", selection(), {"mapId": 12}])
+    monkeypatch.setattr(poll.session, "get", get)
+    close = Mock()
+    monkeypatch.setattr(poll.session, "close", close)
+    assert poll.read().mine == "17"
+    assert close.called and poll._creds and poll._pid == 42
+    assert poll.read().map_id == 12 and cmd.call_count == 1
+
+
+def test_flow_mode_queue_and_map():
+    assert lcu._flow_mode({"gameData": {"queue": {"gameMode": "KIWI"}}, "map": {"id": "12"}}) == ("KIWI", 12)
+    assert lcu._flow_mode({"gameMode": "TFT", "mapId": 22}) == ("TFT", 22)
 
 
 @pytest.fixture

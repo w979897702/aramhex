@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from collections import ChainMap
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -14,7 +15,7 @@ from pathlib import Path
 import requests
 
 from .store import _write
-from ..item_rules import BOOTS, ITEM_CONFLICTS
+from ..item_rules import BOOTS, ITEM_CONFLICTS, base_item
 
 BASE = "https://haidou.zhishitft.cn/"
 log = logging.getLogger(__name__)
@@ -111,12 +112,22 @@ def _rate(x):
 
 
 @lru_cache(maxsize=1)
-def item_metadata():
+def _bundled_items():
     try:
         path = Path(__file__).with_name("bundled") / "item_metadata.json"
         return _dict(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, RecursionError):
         return {}
+
+
+def item_metadata(store=None):
+    """按当前资料快照取装备，缺表或缺行时使用内置资料，不跨版本缓存活动表。"""
+    dataset = getattr(store, "dataset", None)
+    if hasattr(dataset, "optional_table"):
+        active = dataset.optional_table("item_metadata.json")
+        if active:
+            return ChainMap(active, _bundled_items())
+    return _bundled_items()
 
 
 def _entries(rows, metadata, *, equipment_data=True):
@@ -141,16 +152,16 @@ def equipment(rows):
     """按来源顺序挑选六个非鞋装备，鞋子独立列出。"""
     items, boots, blocked = [], [], set()
     for item in rows:
-        if item.id in blocked:
+        if base_item(item.id) in blocked:
             continue
-        blocked.add(item.id)
+        blocked.add(base_item(item.id))
         if item.id in BOOTS or "之靴" in item.name or "胫甲" in item.name:
             boots.append(item)
             continue
         if len(items) < 6:
             items.append(item)
             for group in ITEM_CONFLICTS:
-                if item.id in group:
+                if base_item(item.id) in group:
                     blocked.update(group)
     return tuple(items), tuple(boots)
 
@@ -249,13 +260,16 @@ def _guides(index):
 
 class PlaystyleCache:
     """单个后台消费者合并重复请求，内存命中时不做文件和网络操作。"""
-    def __init__(self, root: Path, fetch=None):
+    def __init__(self, root: Path, fetch=None, store=None):
         self.root = root
+        self.store = store
         self._session = requests.Session()
         self.fetch = fetch or self._download
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playstyles")
         self._lock = threading.Lock()
         self._results, self._next, self._pending = {}, {}, set()
+        self._queued = None
+        self._latest = None
         self._files = {}
         self._retry = {}
         self.online = False
@@ -279,9 +293,13 @@ class PlaystyleCache:
     def get(self, hid):
         hid = str(hid)
         with self._lock:
+            self._latest = hid
+            if self._queued and self._queued[0] != hid and self._queued[1].cancel():
+                self._pending.discard(self._queued[0])
+                self._queued = None
             if not self._closed and hid not in self._pending and time.monotonic() >= self._next.get(hid, 0):
                 self._pending.add(hid)
-                self._pool.submit(self._load, hid)
+                self._queued = hid, self._pool.submit(self._load, hid)
             return self._results.get(hid)
 
     def _file(self, name, remote, valid, network, stamp=""):
@@ -313,6 +331,8 @@ class PlaystyleCache:
 
     def _read(self, hid, network):
         index = self._file("index.json", "index.json", _guides, network)
+        if network and self._latest not in (hid, None):
+            return None
         slug = _guides(index).get(hid)
         if not slug:
             return None
@@ -327,23 +347,39 @@ class PlaystyleCache:
         raw = self._file(name, name, valid_hero, network, stamp)
         if not raw or not valid_hero(raw):
             return None
+        version, _, date = str(raw.get("_stamp", stamp)).partition("/")
+        site_info = {"version": version, "dataDate": date}
+        fallback_items = item_metadata(self.store)
+        # 先展示常规流派，不等可选图标和特殊玩法请求。刷新时保留上次完整结果。
+        if network:
+            core = parse_hero(raw, fallback_items, site=site_info)
+            with self._lock:
+                if core:
+                    self._results.setdefault(hid, core)
+                if self._latest not in (hid, None):
+                    return None
         meta = self._file("items.json", "resources/items.json",
                           lambda x: any(k.isdigit() and isinstance(v, dict) for k, v in x.items()), network, stamp)
+        if network and self._latest not in (hid, None):
+            return None
         entries = self._file("special_index.json", "special-plays/index.json",
                              lambda x: isinstance(x.get("entries"), list), network, stamp)
+        if network and self._latest not in (hid, None):
+            return None
         special = {}
         if any(isinstance(x, dict) and x.get("slug") == slug for x in entries.get("entries", [])):
             special = self._file(f"specials/{slug}.json", f"special-plays/{slug}.json",
                                  lambda x: isinstance(x.get("categories"), list) and
                                  _dict(x.get("hero")).get("slug", slug) == slug, network, stamp)
-        version, _, date = str(raw.get("_stamp", stamp)).partition("/")
-        return parse_hero(raw, meta, special, {"version": version, "dataDate": date})
+        return parse_hero(raw, ChainMap(meta, fallback_items), special, site_info)
 
     def _load(self, hid):
         result = None
         try:
             for online in (False, True):
                 if self._closed or (online and not self.online):
+                    break
+                if online and self._latest not in (hid, None):
                     break
                 result = self._read(hid, online)
                 if result:
@@ -352,5 +388,6 @@ class PlaystyleCache:
                             self._results[hid] = result
         finally:
             with self._lock:
-                self._next[hid] = time.monotonic() + (300 if self.online and result and not self._retry else 60)
+                if self._latest in (hid, None):
+                    self._next[hid] = time.monotonic() + (300 if self.online and result and not self._retry else 60)
                 self._pending.discard(hid)

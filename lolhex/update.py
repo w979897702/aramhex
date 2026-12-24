@@ -25,7 +25,7 @@ from pathlib import Path
 
 import requests
 
-from . import GITHUB_REPO, RELEASES_PAGE, cloud, official
+from . import GITHUB_REPO, RELEASES_PAGE, cloud, official, update_signatures
 from .config import UpdateMirror, resolve_update_mirrors
 
 log = logging.getLogger(__name__)
@@ -85,7 +85,8 @@ def check_site(current: str, timeout: float, url: str) -> dict | None:
               and isinstance(download_url, str) and download_url.startswith("https://"))
     return {"version": version, "file": s.get("name") if ok else None, "sha256": sha if ok else None,
             "size": s.get("size") if ok else None, "url": s.get("url") if ok else None,
-            "notes": str(j.get("notes") or "").strip()[:600], "page": RELEASES_PAGE, "mirror": not ok}
+            "notes": str(j.get("notes") or "").strip()[:600], "page": RELEASES_PAGE, "mirror": not ok,
+            "site_metadata": True}
 
 
 def _next_versions(v: str) -> list[str]:
@@ -190,21 +191,39 @@ def is_newer(latest: str, current: str) -> bool:
     return bool(version_key(latest)) and version_key(latest) > version_key(current)
 
 
-def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: UpdateMirror = "") -> str | None:
+def _get_metadata(url, timeout):
+    return requests.get(url, headers=cloud.headers(), timeout=timeout)
+
+
+def _metadata(url, prefix, timeout, *, purpose, advertised=None):
+    target = prefix + url
+    r = _get_metadata(target, timeout)
+    r.raise_for_status()
+    # 只有 GitHub 的资产列表本身能证明旧版本没有签名文件。
+    if prefix or advertised is not False:
+        update_signatures.authenticate(r, target, _get_metadata, timeout, purpose=purpose,
+                                       direct=not prefix, required=advertised is True)
+    return r
+
+
+def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: UpdateMirror = "",
+                   *, listed=True) -> str | None:
     sums = next((a for a in assets if a.get("name") == SUMS), None)
     if not sums:
         return None
     # 和增量清单一样，校验值优先从 GitHub 直连获取。
-    for prefix in ["", *resolve_update_mirrors(mirror)]:
+    prefixes = resolve_update_mirrors(mirror)
+    signed = any(a.get("name") == SUMS + ".sig" for a in assets) if listed else None
+    for prefix in ["", *prefixes]:
         try:
-            r = requests.get(prefix + sums["browser_download_url"], headers=cloud.headers(), timeout=timeout)
-            r.raise_for_status()
+            budget = min(3, timeout) if prefixes and not prefix else timeout
+            r = _metadata(sums["browser_download_url"], prefix, budget, purpose="sha256sums", advertised=signed)
             for line in r.text.splitlines():
                 parts = line.strip().split()
                 if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
                     return parts[0].lower()
         except requests.RequestException as exc:
-            log.info("获取安装包校验和失败：%s", exc)
+            log.info("获取安装包校验和失败：%s", type(exc).__name__)
     return None
 
 
@@ -213,8 +232,7 @@ def _manifest_release(current: str, timeout: float, prefixes: list[str]) -> dict
     raw = f"https://raw.githubusercontent.com/{GITHUB_REPO}/updates/manifest.json"
     for prefix in ["", *prefixes]:
         try:
-            r = requests.get(prefix + raw, headers=cloud.headers(), timeout=timeout)
-            r.raise_for_status()
+            r = _metadata(raw, prefix, timeout if prefix else min(timeout, 3), purpose="manifest")
             manifest = r.json()
             version = manifest.get("version") if isinstance(manifest, dict) else None
             if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -222,12 +240,12 @@ def _manifest_release(current: str, timeout: float, prefixes: list[str]) -> dict
             if not is_newer(version, current):
                 return None
         except (requests.RequestException, ValueError) as exc:
-            log.info("通过清单查询版本失败：%s", exc)
+            log.info("通过清单查询版本失败：%s", type(exc).__name__)
             continue
         base = f"{RELEASES_PAGE}/download/v{version}"
         name = f"AramHex-Setup-{version}.exe"
         assets = [{"name": SUMS, "browser_download_url": f"{base}/{SUMS}"}]
-        sha = _sha_from_sums(assets, name, timeout, prefixes)
+        sha = _sha_from_sums(assets, name, timeout, prefixes, listed=False)
         # 无法确认安装包的校验值时，仍可按增量清单更新或打开发布页。
         return {"version": version, "file": name if sha else None, "sha256": sha, "size": None,
                 "url": f"{base}/{name}" if sha else None, "notes": "", "page": RELEASES_PAGE, "mirror": True}
@@ -256,7 +274,8 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:
             log.info("官网查更新失败（%s），换下一个：%s", url, e)
     try:
-        r = requests.get(api, headers=cloud.headers(Accept="application/vnd.github+json"), timeout=timeout)
+        r = requests.get(api, headers=cloud.headers(Accept="application/vnd.github+json"),
+                         timeout=min(timeout, 3) if prefixes else timeout)
         if r.status_code == 404:
             return None  # 还没有发布过
         r.raise_for_status()
@@ -265,12 +284,20 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         if rel.get("draft") or rel.get("prerelease") or not is_newer(version, current):
             return None
         assets = rel.get("assets") or []
-        setup = next((a for a in assets if FILE_RE.match(a.get("name") or "")), None)
+        setup = next((a for a in assets if a.get("name") == f"AramHex-Setup-{version}.exe"
+                      and FILE_RE.fullmatch(a["name"])), None)
         if not setup:
             raise ValueError("这个版本没有安装包")
         digest = str(setup.get("digest") or "")
-        sha = (digest[7:].lower() if digest.startswith("sha256:")
-               else _sha_from_sums(assets, setup["name"], timeout, prefixes))
+        sha = digest[7:].lower() if digest.startswith("sha256:") else None
+        signed = any(a.get("name") == SUMS + ".sig" for a in assets)
+        if not sha or signed:
+            checked = _sha_from_sums(assets, setup["name"], timeout, prefixes)
+            if signed and checked is None:
+                raise requests.RequestException("无法获取已签名的校验和")
+            if sha and checked is not None and checked != sha:
+                raise update_signatures.SignatureError("签名校验和与 GitHub 安装包摘要不一致")
+            sha = checked
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
             if prefixes:
                 return {"version": version, "file": None, "sha256": None, "size": None, "url": None,
@@ -306,11 +333,21 @@ def download(info: dict, progress=None, folder: Path | None = None, slow_bps: fl
     下了 slow_after_s 秒平均速度还低于 slow_bps 就停下，抛 SlowDownload（国内连 GitHub 常见）。"""
     if not re.fullmatch(r"[0-9a-f]{64}", info.get("sha256") or ""):
         raise ValueError("缺少有效的安装包 SHA-256，不能安全下载")
+    if info.get("site_metadata"):
+        # 旧官网只能提示版号，不能单独授权安装。重建自有仓库地址并独立核对校验和。
+        version = info["version"]
+        name = f"AramHex-Setup-{version}.exe"
+        base = f"{RELEASES_PAGE}/download/v{version}"
+        assets = [{"name": SUMS, "browser_download_url": f"{base}/{SUMS}"}]
+        if (not FILE_RE.fullmatch(name) or info["file"] != name or
+                _sha_from_sums(assets, name, 8, mirror, listed=False) != info["sha256"]):
+            raise update_signatures.SignatureError("无法独立核实官网安装包摘要")
+        info = dict(info, url=f"{base}/{name}")
     for prefix in resolve_update_mirrors(mirror):
         try:
             return _download_once(info, prefix + info["url"], progress, folder, slow_bps, slow_after_s)
         except (requests.RequestException, SlowDownload, ValueError) as exc:
-            log.info("加速站下载安装包失败，切换下一条线路：%s", exc)
+            log.info("加速站下载安装包失败，切换下一条线路：%s", type(exc).__name__)
     return _download_once(info, info["url"], progress, folder, slow_bps, slow_after_s)
 
 

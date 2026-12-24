@@ -29,7 +29,7 @@ jobs:
           python-version: "3.13.16"  # 和 1.0.0 一样；Python 一变 python313.dll 就变，老用户没法增量更新
           cache: pip
       - name: 安装依赖
-        run: python -m pip install -r requirements-build.txt
+        run: python -m pip install --no-deps -r requirements-build.txt
 
       - name: 核对版本号
         run: |
@@ -62,8 +62,9 @@ jobs:
           $proc = Start-Process -FilePath $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PORTABLE=1',"/DIR=`"$dest`"" -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -or !(Test-Path "$dest\ISCC.exe")) { throw '缺少 Inno Setup 6 编译器' }
 
-      # 复用本地流程：build.ps1 出包，python -m lolhex.patch 生成增量，推送 updates 和版本标签，再创建 Release。
+      # 复用本地流程：build.ps1 出包，python -m lolhex.patch 生成增量，核验草稿后推送 updates 和版本标签，最后公开 Release。
       - name: 打包并发布增量文件和 GitHub Release
         env:
+          ARAMHEX_SIGNING_KEY: ${{ secrets.ARAMHEX_SIGNING_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./packaging/publish_release.ps1 -Version $env:RELEASE_VERSION -PythonExe python -Publish

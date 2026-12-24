@@ -16,13 +16,14 @@ from html import escape
 from importlib import resources
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout,
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea,
                                QPushButton, QSizePolicy, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import DATA_HOMEPAGE, HOMEPAGE, __version__, cloud, cloudsettings, i18n, logupload, official, patch, recommend, update
+from .. import diagnostics, update_signatures
 from ..config import UPDATE_MIRROR_AUTO, UPDATE_MIRROR_PRESETS, is_portable, normalize_update_mirror
 from ..vision import window as win
 from ..data.public import BANDS
@@ -98,7 +99,7 @@ def _page() -> QWidget:
 
 def _card_layout(card: QFrame) -> QVBoxLayout:
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(14, 12, 14, 12)
+    lay.setContentsMargins(14, 9, 14, 9)
     lay.setSpacing(8)
     return lay
 
@@ -133,7 +134,7 @@ def quit_app(engine) -> None:
 
 
 class UpdateWorker(QThread):
-    """后台线程：mode=check 查有没有新版本（手动检查时先同步统计数据，结果发 data_done）；
+    """后台线程：mode=check 查有没有新版本（手动检查时并行同步统计数据，结果发 data_done）；
     mode=download 先试增量更新（只下变了的文件，官网优先），不行再从 GitHub 下完整安装包；
     下载失败时手动更新发 manual，静默下载只发 silent_failed。
     strict=True（手动检查）时连不上会发 failed，没有新版本发 uptodate。"""
@@ -155,6 +156,17 @@ class UpdateWorker(QThread):
         self.mode, self.info, self.strict, self.data_sync = mode, info, strict, data_sync
         self.silent, self.mirror = silent, mirror
 
+    def _check_data(self):
+        try:
+            msg = self.data_sync()
+        except Exception:
+            logging.getLogger(__name__).warning("手动同步统计数据失败")
+            msg = "统计数据这次没连上，稍后会自动再试。"
+        try:
+            self.data_done.emit(msg)
+        except RuntimeError:
+            pass  # 版本检查已结束并释放线程，数据状态仍由主界面刷新
+
     def _cannot_download(self, reason: str):
         if self.silent:
             self.silent_failed.emit(reason)
@@ -166,11 +178,7 @@ class UpdateWorker(QThread):
             if self.mode == "check":
                 self.cloud.emit(cloud.refresh())
                 if self.data_sync:
-                    try:
-                        self.data_done.emit(self.data_sync())
-                    except Exception as e:
-                        logging.getLogger(__name__).warning("手动同步统计数据失败：%s", e)
-                        self.data_done.emit("统计数据这次没连上，稍后会自动再试。")
+                    threading.Thread(target=self._check_data, daemon=True, name="手动数据检查").start()
                 info = update.check(__version__, strict=self.strict, mirror=self.mirror)
                 if info:
                     self.found.emit(info)
@@ -179,6 +187,9 @@ class UpdateWorker(QThread):
             else:
                 log = logging.getLogger(__name__)
                 try:
+                    if not update.is_newer(self.info["version"], __version__):
+                        self._cannot_download("当前版本已更新，已取消过期下载。")
+                        return
                     prepared = patch.prepare(self.info["version"], self.progress.emit, phase=self.phase.emit,
                                              mirror=self.mirror)
                     self.patched.emit(prepared)
@@ -191,6 +202,14 @@ class UpdateWorker(QThread):
                 except patch.NotWritable as e:
                     log.info("软件所在的文件夹不能写入：%s", e)
                     self._cannot_download("软件所在的文件夹不能写入（比如装在 Program Files），这次需要手动下载安装。")
+                    return
+                except update_signatures.SignatureError as e:
+                    log.warning("增量更新签名校验失败：%s", e)
+                    reason = f"增量更新签名校验失败，已停止更新。{e}"
+                    if self.silent:
+                        self.silent_failed.emit(reason)
+                    else:
+                        self.manual.emit(reason, {})  # 不再请求备用下载链接，直接说明拒绝原因
                     return
                 except patch.NeedFullInstall as e:
                     log.info("要整包更新：%s", e)
@@ -304,8 +323,10 @@ class MainWindow(QMainWindow):
         self._notify_timer.start(3000)
 
         self.status = QLabel()
-        self.status.setWordWrap(False)  # 内容自带 <br> 换行；自动换行会让高度算不准被压扁
+        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.status.setTextFormat(Qt.RichText)
+        self.status.linkActivated.connect(self._show_health)
         sc = _card()
         scl = _card_layout(sc)
         scl.addWidget(self.status)
@@ -322,6 +343,7 @@ class MainWindow(QMainWindow):
         self.cs_label = QLabel()  # 选人界面：待选栏按胜率排序的汇总
         self.cs_label.setTextFormat(Qt.RichText)
         self.cs_label.setWordWrap(True)
+        self.cs_label.linkActivated.connect(self._preview_link)
         self.cs_label.hide()
         hl.addWidget(self.cs_label)
         self.cands = QHBoxLayout()
@@ -330,9 +352,14 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索英雄")
         self.search.returnPressed.connect(self._search_pick)
-        btn_clear = QPushButton("清除")
+        btn_clear = self.restore_hero = QPushButton("恢复自动")
+        self.search_feedback = QLabel("未找到英雄")
+        self.search_feedback.setStyleSheet("color:#ae5416")
+        self.search_feedback.hide()
+        self.search.textChanged.connect(self.search_feedback.hide)
         btn_clear.clicked.connect(lambda: self.engine.set_hero(None))
         row.addWidget(self.search, 1)
+        row.addWidget(self.search_feedback)
         row.addWidget(btn_clear)
         # 分段和搜索放一行：设置页要在默认窗口里一屏放下
         row.addSpacing(8)
@@ -356,6 +383,17 @@ class MainWindow(QMainWindow):
         w1 = _page()
         l1 = QVBoxLayout(w1)
         l1.setContentsMargins(14, 12, 14, 12)
+        self.welcome = _card("footer")
+        guide = _card_layout(self.welcome)
+        guide.addWidget(QLabel("<b>第一次使用</b>"))
+        for step in ("① 游戏画面设为无边框或窗口模式，方便识别海克斯。",
+                     "② 选人时查看流派，助手会将配装导入游戏商店。",
+                     "③ 局内按 P 在商店选同名方案购买，点击浮窗查看加点和海克斯。"):
+            guide.addWidget(QLabel(step))
+        self.example = QPushButton("预览示例 · 提莫")
+        self.example.clicked.connect(lambda: self._preview_link("preview:17"))
+        guide.addWidget(self.example, 0, Qt.AlignLeft)
+        l1.addWidget(self.welcome)
         self._item_sets_busy = False
         self._item_sets_seen = None
         self.item_sets_done.connect(self._item_sets_finished)
@@ -371,7 +409,7 @@ class MainWindow(QMainWindow):
         item_row.addWidget(self.item_set_status, 1)
         l1.addLayout(item_row)
         self.build_widget = BuildWidget(engine)
-        l1.addWidget(self.build_widget)
+        l1.addWidget(self.build_widget, 0, Qt.AlignTop)
         l1.addWidget(self.tab_hero)
         l1.addStretch(1)
         # 出装、加点很长：放进滚动区，不然标签页按最高的一页定高度，选了英雄后设置页的「检查更新」被挤出窗口
@@ -389,17 +427,18 @@ class MainWindow(QMainWindow):
         self.offer_advice = QLabel("未在选海克斯")
         self.offer_advice.setWordWrap(True)
         l2.addWidget(self.offer_advice)
-        grid = QGridLayout()
+        grid = self.offer_grid = QGridLayout()
+        self._offer_columns = 3
         self.offer_cards, self.offer_frames = [], []
         for i in range(4):  # 第 4 格只在四选一时显示
             lab = QLabel()
             lab.setTextFormat(Qt.RichText)
             lab.setWordWrap(True)
             lab.setAlignment(Qt.AlignTop)
-            lab.setMinimumWidth(170)
+            lab.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             fr = _card()
             _card_layout(fr).addWidget(lab)
-            grid.addWidget(fr, 0, i)
+            grid.addWidget(fr, i // 3, i % 3)
             fr.setVisible(i < 3)
             self.offer_cards.append(lab)
             self.offer_frames.append(fr)
@@ -414,7 +453,12 @@ class MainWindow(QMainWindow):
         btns.addStretch(1)
         l2.addLayout(btns)
         l2.addStretch(1)
-        self.tabs.addTab(w2, "海克斯选择")
+        offers = QScrollArea()
+        offers.setFrameShape(QFrame.NoFrame)
+        offers.setWidgetResizable(True)
+        offers.setWidget(w2)
+        offers.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.tabs.addTab(offers, "海克斯选择")
 
         self.tabs.addTab(self._settings_tab(), "设置")
         lay.addWidget(self.tabs, 1)
@@ -442,7 +486,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 6, 14, 6)
         outer.setSpacing(4)
         g = QGridLayout()
-        g.setVerticalSpacing(2)
+        g.setVerticalSpacing(4)
         g.setHorizontalSpacing(10)
         g.setColumnStretch(1, 1)
         outer.addLayout(g)
@@ -522,15 +566,21 @@ class MainWindow(QMainWindow):
                                   "排查问题时开发者可能请这台电脑上传运行日志，上传前去掉游戏账号名和电脑用户名。\n"
                                   "关掉就都不发。")
 
+        w.setObjectName("preferences")
+        for index, title in ((2, "浮窗显示"), (7, "本机联动"), (12, "数据更新")):
+            section = label(title)
+            section.setObjectName("section")
+            g.addWidget(section, index, 0)
         g.addWidget(label("游戏语言"), 0, 0)
-        g.addWidget(self.set_lang, 0, 1, 1, 2)
+        g.addWidget(self.set_lang, 0, 1)
+        g.addWidget(self.set_auto, 0, 2)
         g.addWidget(label("浮窗位置"), 1, 0)
         g.addWidget(self.set_corner, 1, 1)
         self.reset_position = QPushButton("重置位置")
         self.reset_position.clicked.connect(self._reset_position)
         g.addWidget(self.reset_position, 1, 2)
-        g.addWidget(self.set_pinned, 2, 1, 1, 2)
-        g.addWidget(self.corner_hint, 3, 1, 1, 2)
+        g.addWidget(self.set_pinned, 2, 1)
+        g.addWidget(self.corner_hint, 3, 1)
         self.hotkey_mode = QComboBox()
         for title, mode in (("单按 Alt", "alt"), ("自定义组合键", "custom"), ("关闭", "off")):
             self.hotkey_mode.addItem(title, mode)
@@ -541,29 +591,26 @@ class MainWindow(QMainWindow):
         g.addWidget(self.hotkey_mode, 4, 1)
         self.hotkey_label = label("组合键")
         g.addWidget(self.hotkey_label, 5, 0)
-        g.addWidget(self.hotkey_box, 5, 1, 1, 2)
+        g.addWidget(self.hotkey_box, 5, 1)
         self._show_hotkey_row()
-        # 示意图比下拉框高：左边下拉框下面接着放三个勾选项，示意图在右边占这四行
+        # 示意图和本机读取选项并排，腾出独立的更新区域。
         g.addWidget(label("三选一标签"), 6, 0)
         g.addWidget(self.set_badge, 6, 1)
-        g.addWidget(self.set_auto, 7, 1)
-        g.addWidget(self.set_data, 8, 1)
-        g.addWidget(self.set_usage, 9, 1)
-        g.addWidget(self.badge_preview, 6, 2, 4, 1, Qt.AlignTop | Qt.AlignRight)
+        g.addWidget(self.badge_preview, 2, 2, 7, 1, Qt.AlignCenter)
+        g.addWidget(self.set_data, 12, 1)
+        g.addWidget(self.set_usage, 12, 2)
 
         self.local_options = {}
         for key, title in (
                 ("match_data_enabled", "读取局内装备、金币和阵亡状态（本机 2999）"),
                 ("client_data_enabled", "读取选人英雄和备选池（本机 LCU）"),
-                ("item_set_auto_import", "选人时自动导入商店配装（分流派）"),
-                ("shop_auto_show", "打开商店时展开出装"),
-                ("death_auto_show", "阵亡时展开出装（需开启局内读取）")):
+                ("item_set_auto_import", "选人时自动导入商店配装（分流派）")):
             option = QCheckBox(title)
             option.setChecked(getattr(s, key))
             option.toggled.connect(lambda value, field=key: self._set_local_option(field, value))
             self.local_options[key] = option
-        g.addWidget(self.local_options["match_data_enabled"], 10, 1, 1, 2)
-        g.addWidget(self.local_options["client_data_enabled"], 11, 1, 1, 2)
+        g.addWidget(self.local_options["match_data_enabled"], 7, 1)
+        g.addWidget(self.local_options["client_data_enabled"], 8, 1)
         self.local_options["item_set_auto_import"].setEnabled(s.client_data_enabled)
         self.btn_clear_item_sets = QPushButton("清除助手配装")
         self.btn_clear_item_sets.setToolTip("只清除 AramHex 配装，本轮选人不再自动导入。关闭读取后仍可手动清除。")
@@ -571,14 +618,20 @@ class MainWindow(QMainWindow):
         imports = QHBoxLayout()
         imports.addWidget(self.local_options["item_set_auto_import"], 1)
         imports.addWidget(self.btn_clear_item_sets)
-        g.addLayout(imports, 12, 1, 1, 2)
-        self.local_options["shop_auto_show"].setToolTip("通过截图识别商店是否打开。")
-        self.local_options["death_auto_show"].setEnabled(s.match_data_enabled)
-        expand = QHBoxLayout()
-        expand.addWidget(self.local_options["shop_auto_show"])
-        expand.addWidget(self.local_options["death_auto_show"])
-        expand.addStretch()
-        g.addLayout(expand, 13, 1, 1, 2)
+        g.addLayout(imports, 10, 1, 1, 2)
+        self.set_assist_mode = QComboBox()
+        for title, mode in (("智能协同（推荐）", "smart"), ("始终辅助", "always"), ("仅手动", "manual")):
+            self.set_assist_mode.addItem(title, mode)
+        self.set_assist_mode.setCurrentIndex(self.set_assist_mode.findData(s.overlay_assist_mode))
+        self.set_assist_mode.setToolTip("智能协同：配装已导入时简短提示，未覆盖时自动展开。\n"
+                                        "始终辅助：选卡后、开商店和阵亡时展开。仅手动：点击浮窗或使用快捷键。")
+        if s.overlay_assist_mode == "smart" and not (s.shop_auto_show and s.death_auto_show):
+            legacy = "开商店" if not s.shop_auto_show else "阵亡"
+            self.set_assist_mode.setItemText(0, f"智能协同（{legacy}不自动展开）")
+        self.set_assist_mode.currentIndexChanged.connect(self._assist_changed)
+        self.set_assist_mode.activated.connect(self._assist_changed)
+        g.addWidget(label("局内浮窗模式"), 11, 0)
+        g.addWidget(self.set_assist_mode, 11, 1, 1, 2)
 
         self.set_auto_update = QCheckBox("后台自动下载新版本（回大厅提示重启）")
         self.set_auto_update.setChecked(s.auto_update)
@@ -591,7 +644,7 @@ class MainWindow(QMainWindow):
         self.set_update_mirror.addItem("直连 GitHub（海外/代理）", "")
         self.set_update_mirror.addItem("自定义加速地址…", "custom")
         self.set_update_mirror.setToolTip("自动模式使用第三方加速线路，下载失败后直连 GitHub。\n"
-                                          "清单和校验值优先直连，直连失败时会信任第三方提供的内容。\n"
+                                          "程序更新清单和校验和优先直连 GitHub。第三方加速线路提供的清单和校验和须通过签名验证，缺签或签名错误会自动拒绝。\n"
                                           "如不信任这些线路，请选择直连 GitHub。")
         selected = self.set_update_mirror.findData(s.update_mirror)
         custom = selected < 0
@@ -620,7 +673,7 @@ class MainWindow(QMainWindow):
         # 版本和检查更新固定在页底，设置项较多时只滚动上面的表单。
         card = _card("footer")
         about_row = QHBoxLayout(card)
-        about_row.setContentsMargins(14, 9, 14, 9)
+        about_row.setContentsMargins(14, 6, 14, 6)
         cv = QVBoxLayout()
         cv.setSpacing(5)
         about_row.addLayout(cv, 1)
@@ -641,7 +694,7 @@ class MainWindow(QMainWindow):
         self.btn_check.setMinimumHeight(32)
         self.btn_check.clicked.connect(lambda: self.check_update(manual=True))
         # 没有「保存」按钮：改完在检查更新下面短暂显示绿色「已保存」，平时空着。
-        # 右边这一栏本来比左边的说明矮，放这里页底不变高，设置项仍一屏放下
+        # 本机诊断、检查更新和保存反馈共用右侧窄栏。
         self.save_hint = QLabel()
         self.save_hint.setAlignment(Qt.AlignCenter)
         self.save_hint.setMinimumHeight(self.save_hint.fontMetrics().height())  # 空着也占一行：出现、消失时按钮不跳
@@ -649,8 +702,16 @@ class MainWindow(QMainWindow):
         self._saved_timer.setSingleShot(True)
         self._saved_timer.timeout.connect(self.save_hint.clear)
         side = QVBoxLayout()
-        side.setSpacing(4)
+        side.setSpacing(2)
         side.addStretch(1)
+        self.btn_diagnostics = QPushButton("本机诊断")
+        menu = QMenu(self.btn_diagnostics)
+        menu.addAction("查看健康状态", self._show_health)
+        menu.addAction("复制诊断摘要", self._copy_diagnostics)
+        menu.addAction("导出脱敏诊断包…", self._export_diagnostics)
+        menu.addAction("打开日志目录", self._open_logs)
+        self.btn_diagnostics.setMenu(menu)
+        side.addWidget(self.btn_diagnostics)
         side.addWidget(self.btn_check)
         side.addWidget(self.save_hint)
         side.addStretch(1)
@@ -665,6 +726,7 @@ class MainWindow(QMainWindow):
         tab = _page()
         tab_layout = QVBoxLayout(tab)
         tab_layout.setContentsMargins(1, 1, 1, 10)
+        tab_layout.setSpacing(4)
         tab_layout.addWidget(scroll, 1)
         foot = QHBoxLayout()
         foot.setContentsMargins(14, 0, 14, 0)
@@ -700,7 +762,7 @@ class MainWindow(QMainWindow):
     def _busy(self) -> bool:
         """对局中或正在选英雄：这时不弹窗（会抢游戏或客户端的焦点）。"""
         snap = self.engine.snapshot()
-        return snap.get("phase") == "ingame" or bool(snap.get("champ_select"))
+        return snap.get("phase") == "ingame" or bool(snap.get("champ_select") or snap.get("launching"))
 
     def _modal_open(self) -> bool:
         """有弹窗开着（提醒类，或设置已保存、检查更新这类别的对话框）：不再叠一个。"""
@@ -714,26 +776,33 @@ class MainWindow(QMainWindow):
     def _notify_tick(self):
         """游戏外才出：攒下的公告/新版本提示、数据已更新的提示、关了自动更新时的「是否更新」。
         弹窗还要避开选英雄；已经有弹窗开着时不再叠一个（计时器在弹窗打开期间也会跑）。"""
-        if self._in_game() or self._modal_open():
+        snap = self.engine.snapshot()
+        if snap.get("phase") == "ingame" or self._modal_open():
             return
+        busy = bool(snap.get("champ_select") or snap.get("launching"))
         staged = getattr(self, "_staged_update", None)
-        if staged and not staged["prompted"] and not self._busy():
-            self._prompt_staged_update()
+        if staged and not staged["prompted"] and not busy:
+            self._prompt_staged_update(checked=True)
             return
-        if self._deferred_cloud is not None and not self._busy():
+        if self._deferred_cloud is not None and not busy:
             cfg, self._deferred_cloud = self._deferred_cloud, None
-            self._apply_cloud(cfg)
+            # 云控配置已生效，延迟的仅是弹窗，不重复读取快照和应用设置。
+            self._popup_open = True
+            try:
+                self._cloud_popups(cfg)
+            finally:
+                self._popup_open = False
         if self._deferred_toast:
             text, self._deferred_toast = self._deferred_toast, None
             self._toast(text)
-        dd = self.engine.snapshot().get("data") or {}
+        dd = snap.get("data") or {}
         note = dd.get("data_note")
         if note and note.get("id") != self._shown_note:
             self._shown_note = note["id"]
             logging.getLogger(__name__).info("右下角提示：%s", note["text"])
             self._toast(note["text"])
         offer = dd.get("data_offer")
-        if offer and offer.get("id") not in self._asked_offers and not self._busy() and not self._modal_open():
+        if offer and offer.get("id") not in self._asked_offers and not busy and not self._modal_open():
             self._asked_offers.add(offer["id"])  # 每份新数据只问一次；点了「稍后」下次启动再问
             self._popup_open = True
             try:
@@ -834,34 +903,51 @@ class MainWindow(QMainWindow):
         self._show_hotkey_row()
         self._write_settings()
 
+    def _assist_changed(self):
+        settings = self.engine.settings
+        mode = self.set_assist_mode.currentData()
+        if mode == settings.overlay_assist_mode and settings.shop_auto_show == settings.death_auto_show:
+            return
+        self.set_assist_mode.setItemText(0, "智能协同（推荐）")
+        settings.set_by_user("overlay_assist_mode", mode)
+        settings.shop_auto_show = settings.death_auto_show = mode != "manual"
+        self.engine.local_settings_changed()
+        self._write_settings()
+
     def _set_local_option(self, key, value):
         settings = self.engine.settings
         settings.set_by_user(key, value)
-        self.local_options["death_auto_show"].setEnabled(settings.match_data_enabled)
         self.local_options["item_set_auto_import"].setEnabled(settings.client_data_enabled)
         self.engine.local_settings_changed()
         self._refresh_item_sets(self.engine.snapshot())
         self._write_settings()
 
     def _refresh_item_sets(self, snap):
-        hid = snap.get("hero_id")
+        hid = (snap.get("champ_select") or {}).get("mine") or snap.get("actual_hero_id", snap.get("hero_id"))
         enabled = self.engine.settings.client_data_enabled
         self.btn_import_item_sets.setEnabled(bool(hid and enabled and not self._item_sets_busy))
         self.btn_clear_item_sets.setEnabled(not self._item_sets_busy)
         status = snap.get("item_set_status")
-        key = (hid, enabled, status)
+        key = (hid, enabled, status, snap.get("item_set_ok"), snap.get("preview_hero_id"), snap.get("phase"))
         if key != self._item_sets_seen and not self._item_sets_busy:
             self._item_sets_seen = key
             text = "请先开启选人读取" if not enabled else "请先选择英雄"
             if enabled and hid:
                 text = status[1] if status and status[0] == hid else "选人阶段导入，本局生效"
+                if snap.get("phase") == "ingame":
+                    text = "已进入游戏，重新导入下局生效"
+                if snap.get("preview_hero_id"):
+                    text = "本人英雄 · " + text
+            ok = snap.get("item_set_ok") if status and status[0] == hid and enabled else None
+            self.item_set_status.setStyleSheet("color:" + (theme.GOOD if ok else theme.BAD if ok is False else theme.MUTED))
             self.item_set_status.setText(text)
 
     def _import_item_sets(self):
         snap = self.engine.snapshot()
-        hid = snap.get("hero_id")
+        hid = (snap.get("champ_select") or {}).get("mine") or snap.get("actual_hero_id", snap.get("hero_id"))
         if hid and self.engine.settings.client_data_enabled and not self._item_sets_busy:
             self._item_sets_busy = True
+            self._item_sets_before = snap.get("item_set_status")
             self._refresh_item_sets(snap)
             self.item_set_status.setText("正在导入商店配装…")
             self.engine.import_item_sets_async(hid, on_done=lambda ok, msg: self.item_sets_done.emit(hid, ok, msg))
@@ -881,7 +967,9 @@ class MainWindow(QMainWindow):
             self.save_hint.setText("清除完成" if ok else "清除失败")
             self.save_hint.setToolTip(message)
             self._saved_timer.start(4000)
-        elif snap.get("hero_id") == hid:
+        elif (snap.get("actual_hero_id", snap.get("hero_id")) == hid
+              and snap.get("item_set_status") is self._item_sets_before):
+            self.item_set_status.setStyleSheet("color:" + (theme.GOOD if ok else theme.BAD))
             self.item_set_status.setText(message)
 
     def _reset_position(self):
@@ -1015,6 +1103,9 @@ class MainWindow(QMainWindow):
     def _update_settings_edited(self):
         s = self.engine.settings
         s.auto_update = self.set_auto_update.isChecked()
+        if self.sender() not in (self.set_update_mirror, self.set_update_mirror_custom):
+            self._write_settings()
+            return
         value = self.set_update_mirror.currentData()
         custom = value == "custom"
         self.set_update_mirror_custom.setVisible(custom)
@@ -1024,6 +1115,9 @@ class MainWindow(QMainWindow):
                 value = ""  # 自定义框只接受 HTTPS 地址
             self.set_update_mirror_custom.setText(value)
         s.update_mirror = value
+        if hasattr(self.engine.store, "set_update_mirror"):
+            self.engine.store.set_update_mirror(value)
+        s.mark_user("update_mirror")
         self._write_settings()
 
     def _settings_edited(self, *_):
@@ -1099,7 +1193,7 @@ class MainWindow(QMainWindow):
             if manual:
                 QMessageBox.information(self, "检查更新", "正在检查或下载更新，请稍候。")
             return
-        self._data_msg = ""
+        self._data_msg = "统计数据正在后台检查。" if manual else ""
         mirror = getattr(self.engine.settings, "update_mirror", "")
         self._worker = UpdateWorker("check", parent=self, strict=manual, data_sync=self._sync_data_now if manual else None,
                                     **({"mirror": mirror} if mirror else {}))
@@ -1121,8 +1215,6 @@ class MainWindow(QMainWindow):
         """「检查更新」按钮：马上查统计数据（不管自动更新开关）和官方资料，返回结果。"""
         st = self.engine.store
         changed = st.sync_data(force=True, manual=True)
-        if changed:  # 结果在「检查更新」的对话框里说了，右下角不再提示一遍
-            self._shown_note = (getattr(st, "data_note", None) or {}).get("id")
         ds = st.dataset
         tail = f"（{ds.patch} 版本，截至 {str(ds.snapshot_at)[5:10]}）" if ds else ""
         if changed:
@@ -1274,9 +1366,9 @@ class MainWindow(QMainWindow):
         if not self._busy() and not self._modal_open():
             self._prompt_staged_update()
 
-    def _prompt_staged_update(self):
+    def _prompt_staged_update(self, *, checked=False):
         staged = self._staged_update
-        if not staged or staged["prompted"] or self._busy() or self._modal_open():
+        if not staged or staged["prompted"] or (not checked and self._busy()) or self._modal_open():
             return
         staged["prompted"] = True
         self._popup_open = True
@@ -1367,15 +1459,25 @@ class MainWindow(QMainWindow):
         if self._names or not heroes:
             return
         comp, self._names = hero_completer(self.engine.store, self)
-        comp.activated.connect(lambda text: (self.engine.set_hero(self._names.get(text, text)), self.search.clear()))
+        comp.activated.connect(lambda text: (self.engine.search_hero(self._names.get(text, text)), self.search.clear()))
         comp.popup().setObjectName("heroPopup")
         self.search.setCompleter(comp)
+
+    def _preview_link(self, href):
+        hid = href.partition(":")[2]
+        if href.startswith("preview:") and self.engine.snapshot()["phase"] != "ingame":
+            self.search.clear()
+            self.engine.search_hero(hid)
+            self.refresh()
 
     def _search_pick(self):
         t = self.search.text().strip()
         if t:
-            self.engine.set_hero(self._names.get(t, t))
+            if not self.engine.search_hero(self._names.get(t, t)):
+                self.search_feedback.show()
+                return
             self.search.clear()
+            self.refresh()
 
     def _set_candidates(self, cands):
         ids = [c.get("id") for c in cands]
@@ -1396,6 +1498,31 @@ class MainWindow(QMainWindow):
 
     # ---------- 刷新 ----------
 
+    def _show_health(self):
+        rows = diagnostics.health_status(self.engine.snapshot(), self.engine.settings)
+        QMessageBox.information(self, "本机健康状态", "\n".join(f"{name}  {desc}" for name, desc, _ in rows))
+
+    def _copy_diagnostics(self):
+        QApplication.clipboard().setText(diagnostics.diagnostic_summary(self.engine.snapshot(), self.engine.settings))
+        self.save_hint.setText("已复制诊断摘要")
+        self._saved_timer.start(2200)
+
+    def _export_diagnostics(self):
+        path, _ = QFileDialog.getSaveFileName(self, "保存本机脱敏诊断包", "AramHex-诊断.zip", "压缩包 (*.zip)")
+        if not path:
+            return
+        try:
+            diagnostics.export_diagnostics(path, self.engine.home, self.engine.snapshot(), self.engine.settings)
+        except OSError:
+            QMessageBox.warning(self, "导出失败", "请检查目标位置的写入权限和剩余空间。")
+            return
+        self.save_hint.setText("已保存到本机")
+        self._saved_timer.start(2200)
+
+    def _open_logs(self):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.engine.home))):
+            QMessageBox.warning(self, "打开失败", "无法打开本机日志目录。")
+
     def refresh(self):
         if not self.isVisible():
             return
@@ -1403,11 +1530,21 @@ class MainWindow(QMainWindow):
         self._ensure_completer()
         dd = snap.get("data", {})
         v = snap.get("vision", {})
-        self.status.setText(
-            f"<b>状态：</b>{PHASE_CN.get(snap.get('phase'), snap.get('phase'))}<br>"
-            f"<b>海克斯识别：</b>{VISION_CN.get(v.get('status'), v.get('status'))}"
-            f"{' · <span style=\"color:#d0533f\">游戏可能是全屏模式，无法识别。请在游戏内设置-窗口模式中选择无边框/窗口。</span>' if v.get('blank') else ''}<br>"
-            f"<b>数据：</b>{BANDS.get(dd.get('band_effective'), '全体')} · {data_status_html(dd)}")
+        health = diagnostics.health_status(snap, self.engine.settings)
+        lights, warnings = [], []
+        for name, desc, ok in health:
+            color = "#16734f" if ok else "#b04c0a" if ok is False else "#667085"
+            if ok is False:
+                warnings.append(f"{name} · {desc}")
+            decoration = "underline" if ok is False else "none"
+            lights.append(f"<a href='health' style='color:{color};text-decoration:{decoration}'>● {name}</a>")
+        phase = PHASE_CN.get(snap.get("phase"), snap.get("phase"))
+        vision = VISION_CN.get(v.get("status"), v.get("status"))
+        self.status.setToolTip("\n".join(f"{name}  {desc}" for name, desc, _ in health))
+        line = f"<b>{phase}</b> · {vision}　" + "　".join(lights)
+        if warnings:
+            line += "<br><span style='color:#ad491c'>" + "　".join(warnings) + "</span>"
+        self.status.setText(line)
         if hasattr(self, "about_data"):
             self.about_data.setText("统计数据：" + data_status_html(dd))
         dp = dd.get("data_progress")
@@ -1417,6 +1554,10 @@ class MainWindow(QMainWindow):
             self.data_progress.hide()
 
         h, hid = snap.get("hero"), snap.get("hero_id")
+        self.welcome.setVisible(not h and snap.get("phase") != "ingame")
+        self.btn_import_item_sets.setVisible(bool(h))
+        self.item_set_status.setVisible(bool(h))
+        self.restore_hero.setText("预览中 · 返回我的英雄" if snap.get("preview_hero_id") else "恢复自动")
         self._refresh_item_sets(snap)
         show_win = snap.get("settings", {}).get("show_winrate", True)
         d = self.engine.hero_panel(hid) if hid else None
@@ -1440,7 +1581,7 @@ class MainWindow(QMainWindow):
         cs = snap.get("champ_select")
         if cs and (cs.get("bench") or cs.get("cards")):
             from .overlay import champ_select_summary
-            self.cs_label.setText(champ_select_summary(cs, show_win))
+            self.cs_label.setText(champ_select_summary(cs, show_win, preview=True).replace("#86caff", "#2558b8").replace("#5fd38d", "#16734f"))
             self.cs_label.show()
         else:
             self.cs_label.hide()
@@ -1448,7 +1589,7 @@ class MainWindow(QMainWindow):
 
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False))
+                                 snap.get("live_connected", False), snap.get("gold") if snap.get("phase") == "ingame" else None)
         key = (hid, d.get("date"), d.get("data_revision"), d.get("official_revision"),
                d.get("official_origin"), self.engine.icons.version, dd.get("band_effective"), show_win) if d else None
         if d and self._panel_hero != key:
@@ -1456,7 +1597,7 @@ class MainWindow(QMainWindow):
             self.tab_hero.setText(self._hero_html(d, show_win))
         elif not d:
             self._panel_hero = None
-            self.tab_hero.setText("<span style='color:#777'>还没有选英雄</span>")
+            self.tab_hero.setText("还没有选英雄，请搜索当前英雄查看流派与加点。" if snap.get("phase") == "ingame" else "")
         self._render_offer(snap.get("evaluation"), show_win,
                            (snap.get("offer") or {}).get("pending_columns"))
 
@@ -1475,6 +1616,15 @@ class MainWindow(QMainWindow):
         return "".join(f"<p style='margin:0 0 5px 0'>{line}</p>" for line in out)
 
     def _render_offer(self, ev, show_win, pending=None):
+        count = len(ev["slots"]) if ev else 0
+        columns = 2 if count == 4 else 3
+        if getattr(self, "_offer_columns", columns) != columns:
+            for i, frame in enumerate(self.offer_frames):
+                self.offer_grid.removeWidget(frame)
+                self.offer_grid.addWidget(frame, i // columns, i % columns)
+            self._offer_columns = columns
+        for i, fr in enumerate(getattr(self, "offer_frames", ())):
+            fr.setVisible(i < max(3, count))
         if not ev:
             self.offer_advice.setText("<span style='color:#777'>未在选海克斯</span>")
             for lab in self.offer_cards:
@@ -1485,8 +1635,6 @@ class MainWindow(QMainWindow):
         advice = "卡片更新中，等待识别确认" if waiting else ev['advice']
         self.offer_advice.setText(f"<b style='font-size:15px'>{advice}</b>"
                                   + (f"<br><span style='color:#7a4fd0'>{escape(pk)}</span>" if pk else ""))
-        for i, fr in enumerate(getattr(self, "offer_frames", ())):
-            fr.setVisible(i < max(3, len(ev["slots"])))
         for lab, r in zip(self.offer_cards, ev["slots"]):
             if pending and r["index"] < len(pending) and pending[r["index"]]:
                 lab.setText("<span style='color:#777'>识别中…</span>")
@@ -1534,7 +1682,7 @@ class MainWindow(QMainWindow):
         self._root_layout.setContentsMargins(*((16, 6, 16, 6) if compact else (16, 14, 16, 14)))
         self._root_layout.setSpacing(5 if compact else 10)
         for lay in self._card_layouts:
-            lay.setContentsMargins(*((14, 5, 14, 5) if compact else (14, 12, 14, 12)))
+            lay.setContentsMargins(*((14, 5, 14, 5) if compact else (14, 9, 14, 9)))
             lay.setSpacing(4 if compact else 8)
         size = 26 if compact else 40
         self._logo.setPixmap(app_icon().pixmap(size, size))

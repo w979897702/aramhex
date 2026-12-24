@@ -49,6 +49,30 @@ def test_scan_throttle_mask_and_disable(monkeypatch):
     assert not detector.scan(game, 6, enabled=False)
 
 
+def test_occlusion_has_bounded_hold(monkeypatch):
+    detector = shop.ShopDetector()
+    detector.observe(True)
+    detector.observe(True)
+    game = shop.Rect(0, 0, 2560, 1440)
+    monkeypatch.setattr(shop.window, "drawn_rects", lambda: [shop.shop_region(game)])
+    assert detector.scan(game, 1, enabled=True)
+    assert not detector.scan(game, 5.1, enabled=True)
+
+
 def test_panel_hides_close_cross_but_tabs_remain():
     assert shop.anchors(frame(cross=False), close_masked=True) is None
     assert shop.anchors(frame(False, False), close_masked=True) is False
+
+
+def test_visible_tabs_keep_open_while_detail_covers_cross(monkeypatch):
+    detector = shop.ShopDetector()
+    detector.open = True
+    game = shop.Rect(0, 0, 1920, 1080)
+    roi = shop.shop_region(game)
+    masks = [shop.Rect(roi.right - 50, roi.top, 50, roi.height)]
+    monkeypatch.setattr(shop.window, "drawn_rects", lambda: masks)
+    monkeypatch.setattr(shop.capture, "grab", lambda _: frame(cross=False))
+    assert detector.scan(game, 1, enabled=True, offer=True)
+    for now in (2, 6, 11):
+        assert detector.scan(game, now, enabled=True)
+        assert detector._unknown_since is None

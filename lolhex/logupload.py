@@ -194,6 +194,25 @@ def _read_recent(folder, limit: int) -> bytes:
     return data
 
 
+def local_diagnostic_log(folder: Path, limit: int = 128 * 1024) -> str:
+    """仅导出固定性能事件与计数。舍弃自由文本、路径、网址、账号和请求信息。"""
+    try:
+        raw = _read_recent(folder, limit)
+    except OSError:
+        return "未找到可读取的运行日志。"
+    lines = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        header = _LOG_HEADER.match(line)
+        if not header:
+            continue
+        message = line[header.end():]
+        event = _DIAGNOSTIC_EVENT.match(message)
+        if event:
+            fields = [m.group() for m in _DIAGNOSTIC_NUMBER.finditer(message, event.end())]
+            lines.append(line[:19] + " " + event.group() + " ".join(fields))
+    return redact("\n".join(lines)) or "近期没有可导出的性能事件。"
+
+
 def _limit(cfg: dict) -> int:
     kb = ((cfg or {}).get("logs") or {}).get("max_kb")
     if isinstance(kb, bool) or not isinstance(kb, (int, float)):

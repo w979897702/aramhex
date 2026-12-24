@@ -365,6 +365,8 @@ def _fetch_file(url: str, timeout: float, on_bytes, maximum: int | None = None) 
 
 def _line_name(base: str) -> str:
     """线路名，写在「没连上」的说明里。"""
+    if base.endswith(RAW_BASE) and base != RAW_BASE:
+        return "加速线路"
     return "官网" if official.is_resource(base) else base.split("/")[2]
 
 
@@ -426,11 +428,12 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
 class PublicStore(DataStore):
     def __init__(self, root: Path, refresh_hours: float = 6.0, bundled: Path | None = None,
                  check_updates: bool = True, base_url: str | list[str] | None = None,
-                 tag_hosts=None, tag_fmt: str = DATA_TAG_FMT, event_source=None, managed_official: bool = False):
+                 tag_hosts=None, tag_fmt: str = DATA_TAG_FMT, event_source=None, managed_official: bool = False,
+                 update_mirror="", defer_dataset=False):
         super().__init__(root, refresh_hours, managed=managed_official)
         self.bundled = Path(bundled or BUNDLED_DIR)
         from .playstyles import PlaystyleCache
-        self.playstyles = PlaystyleCache(self.root / "playstyles")
+        self.playstyles = PlaystyleCache(self.root / "playstyles", store=self)
         self.downloaded = self.root / "public"
         self.event_dir = self.root / "public-event"  # 活动规则的数据（首次必棱彩等）
         self.event: dict | None = None               # 正在进行的活动 {mode, label}（云控）
@@ -445,7 +448,9 @@ class PublicStore(DataStore):
             urls = list(dict.fromkeys([u.rstrip("/") for u in cloud.mirrors("data")] + official.sources("data") + DATA_SOURCES))
         else:
             urls = [base_url] if isinstance(base_url, str) else base_url
-        self.base_urls = [u.rstrip("/") for u in urls]
+        self._base_urls = [u.rstrip("/") for u in urls]
+        self._default_urls = base_url is None
+        self.set_update_mirror(update_mirror)
         # 默认地址时才按 tag 试探（测试里给了地址就不去连真的 jsDelivr）
         self.tag_hosts = tuple(DATA_TAG_HOSTS if tag_hosts is None and base_url is None else (tag_hosts or ()))
         self.tag_fmt = tag_fmt
@@ -463,7 +468,28 @@ class PublicStore(DataStore):
         self._last_sync = 0.0
         self._sync_lock = threading.Lock()
         self._views: dict = {}
-        self.reload_dataset()
+        self.defer_dataset = defer_dataset
+        if not defer_dataset:
+            self.reload_dataset()
+
+    def set_update_mirror(self, mirror):
+        """仅加速公开统计仓库，不拼接私有接口和手动指定的资料源。"""
+        from ..config import resolve_update_mirrors
+        prefixes = resolve_update_mirrors(mirror) if self._default_urls else []
+        urls = []
+        for base in self._base_urls:
+            if base == RAW_BASE:
+                urls.extend(prefix + base for prefix in prefixes)
+            urls.append(base)
+        self.base_urls = list(dict.fromkeys(urls))
+
+    def load_initial_dataset(self):
+        """图形界面的首份数据在资料线程完整验证，通过前不提供未校验的表。"""
+        ds, fallback = self._choose({})
+        with self.activation_guard():
+            if self.dataset is None:
+                self._use_dataset(ds, fallback)
+            self.defer_dataset = False
 
     # ---------- 数据集 ----------
 
@@ -636,8 +662,9 @@ class PublicStore(DataStore):
                 try:
                     changed = self._sync_from(base)
                 except Exception as e:
-                    errors.append(f"{_line_name(base)}：{e}")
-                    log.info("从 %s 检查统计数据更新失败：%s", base, e)
+                    reason = "数据校验失败" if isinstance(e, ValueError) else type(e).__name__
+                    errors.append(f"{_line_name(base)}：{reason}")
+                    log.info("从 %s 检查统计数据更新失败：%s", _line_name(base), type(e).__name__)
                     continue
                 self.data_source, self.sync_error = base, None
                 if self.event:
@@ -710,7 +737,7 @@ class PublicStore(DataStore):
                 r.raise_for_status()
                 remote = check_manifest(r.json())
             except Exception as e:
-                log.info("从 %s 查看统计数据失败：%s", base, e)
+                log.info("从 %s 查看统计数据失败：%s", _line_name(base), type(e).__name__)
                 continue
             if self._newer(remote):
                 log.info("发现新统计数据（%s），自动更新关着，等用户确认", self._describe(remote))
@@ -725,7 +752,7 @@ class PublicStore(DataStore):
         remote = check_manifest(r.json())
         if not self._newer(remote):
             return False
-        log.info("统计数据有更新：%s（样本截至 %s），从 %s 下载", remote.get("patch"), remote.get("snapshot_at"), base)
+        log.info("统计数据有更新：%s（样本截至 %s），从 %s 下载", remote.get("patch"), remote.get("snapshot_at"), _line_name(base))
         self.sync_progress = {"done": 0, "total": 0}  # 界面据此显示"统计数据更新中 x / y MB"
         try:
             download(base, remote, self.downloaded.with_name(self.downloaded.name + "-pending"),
