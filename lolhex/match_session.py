@@ -20,6 +20,8 @@ class MatchSnapshot:
     death_event_seq: int = 0
     suggested_style: str | None = None
     first_legendary: int | None = None
+    enemies: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    picked_augments: tuple[str, ...] = ()
     live_connected: bool = False
     lcu_connected: bool = False
 
@@ -38,6 +40,22 @@ class MatchSession:
         self._suggestion = None
         self._last_dead = None
         self._last_live = 0.
+
+    def confirm_augment(self, aid):
+        aid = str(aid)
+        current = self.snapshot.picked_augments
+        if aid.isascii() and aid.isdecimal() and len(aid) <= 9 and int(aid) and aid not in current:
+            self.snapshot = replace(self.snapshot, picked_augments=current + (aid,))
+        return self.snapshot
+
+    def remove_augment(self, aid):
+        kept = tuple(i for i in self.snapshot.picked_augments if i != str(aid))
+        self.snapshot = replace(self.snapshot, picked_augments=kept)
+        return self.snapshot
+
+    def clear_augments(self):
+        self.snapshot = replace(self.snapshot, picked_augments=())
+        return self.snapshot
 
     def first_offer_closed(self):
         if not self._first_closed:
@@ -68,7 +86,7 @@ class MatchSession:
                 return self.snapshot
             self._baseline = None
             self._last_dead = None
-            self.snapshot = MatchSnapshot(self.session_id, game_mode=prev.game_mode,
+            self.snapshot = MatchSnapshot(self.session_id, game_mode=prev.game_mode, picked_augments=prev.picked_augments,
                                           death_event_seq=prev.death_event_seq,
                                           purchased_after_first_offer=prev.purchased_after_first_offer)
             return self.snapshot
@@ -102,6 +120,7 @@ class MatchSession:
         self.snapshot = MatchSnapshot(
             self.session_id, owned_items=sample.items, gold=sample.gold, is_dead=sample.is_dead,
             game_time=sample.game_time, level=sample.level, game_mode=sample.game_mode or prev.game_mode,
+            enemies=sample.enemies, picked_augments=prev.picked_augments,
             purchased_after_first_offer=purchased, death_event_seq=deaths, suggested_style=confirmed,
             first_legendary=self._first_legendary, live_connected=True)
         return self.snapshot

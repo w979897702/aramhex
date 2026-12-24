@@ -34,6 +34,22 @@ class ItemEntry:
 
 
 @dataclass(frozen=True)
+class AugmentPair:
+    ids: tuple[str, str]
+    games: int
+    win_rate: float | None
+    minimum: int
+
+
+@dataclass(frozen=True)
+class FlowScore:
+    id: str
+    flow_delta: float
+    games: int
+    minimum: int
+
+
+@dataclass(frozen=True)
 class PlaystyleBuild:
     key: str
     name: str
@@ -47,6 +63,7 @@ class PlaystyleBuild:
     skill_order: str = ""
     source: str = "海斗一图流"
     low_sample: bool = False
+    augment_scores: tuple[FlowScore, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,6 +75,10 @@ class SpecialPlay:
     priority_augments: tuple[str, ...]
     items: tuple[ItemEntry, ...]
     source: str = "海斗一图流"
+
+    required_ids: tuple[str, ...] = ()
+    priority_ids: tuple[str, ...] = ()
+    archmage_loop: tuple[str, ...] = ()
 
     @property
     def key(self):
@@ -75,6 +96,11 @@ class HeroPlaystyles:
     version: str = ""
     data_date: str = ""
     source: str = "海斗一图流"
+
+    combinations: tuple[AugmentPair, ...] = ()
+    gameplay_summary: tuple[str, ...] = ()
+    blue_win_rate: float | None = None
+    red_win_rate: float | None = None
 
     def select(self, key=None):
         choices = self.builds + self.specials
@@ -166,7 +192,34 @@ def equipment(rows):
     return tuple(items), tuple(boots)
 
 
+def _pairs(raw):
+    for row in _rows(_dict(raw.get("augments")).get("combinations")):
+        ids = row.get("augmentIds") or row.get("ids")
+        if not isinstance(ids, list) or len(ids) != 2:
+            continue
+        a, b = map(_number, ids)
+        if a and b and a != b:
+            yield AugmentPair((str(a), str(b)), _number(row.get("sampleCount")), _rate(row.get("winRate")),
+                              _number(row.get("selectionMinSamples")) or 100)
+
+
+def _scores(data):
+    minimum = _number(data.get("flowMin")) or 100
+    for rarity in ("prismatic", "gold", "silver"):
+        for row in _rows(data.get(rarity)):
+            aid, delta = _number(row.get("id")), row.get("flowDelta")
+            if aid and type(delta) in (int, float) and -1 <= delta <= 1:
+                yield FlowScore(str(aid), delta, _number(row.get("sampleCount")), minimum)
+
+
 def parse_specials(raw, metadata):
+    augments = _dict(_dict(raw.get("assets")).get("augments"))
+
+    def ids(names):
+        # 与名称逐项对齐，只有缺失编号的条目才按名称兜底。
+        return tuple(str(_number(_dict(augments.get(name)).get("id") or augments.get(name)) or "")
+                     for name in names)
+
     assets = _dict(_dict(raw.get("assets")).get("items"))
     seen = set()
     for cat in _rows(raw.get("categories")):
@@ -181,9 +234,12 @@ def parse_specials(raw, metadata):
                 return tuple(_text(n) for n in values[:30] if _text(n)) if isinstance(values, list) else ()
 
             rows = [{"id": assets.get(n), "name": n} for n in names("recommendedItems")]
+            required, priority = names("requiredAugments"), names("priorityAugments")
+            skills = _dict(m.get("archmageLoop")).get("skills")
+            loop = tuple(k for k in skills[:4] if k in ("Q", "W", "E", "R")) if isinstance(skills, list) else ()
             yield SpecialPlay(key, _text(m.get("tabLabel")) or _text(m.get("name")) or key,
-                              _text(m.get("summary"), 600), names("requiredAugments"),
-                              names("priorityAugments"), tuple(_entries(rows, metadata)))
+                              _text(m.get("summary"), 600), required, priority, tuple(_entries(rows, metadata)),
+                              required_ids=ids(required), priority_ids=ids(priority), archmage_loop=loop)
 
 
 def parse_hero(raw, metadata=None, special=None, site=None):
@@ -206,12 +262,18 @@ def parse_hero(raw, metadata=None, special=None, site=None):
             key, _text(row.get("name")) or key, _rate(row.get("winRate")), _rate(row.get("pickRate")),
             _number(row.get("sampleCount")), tuple(_entries(data.get("starter"), metadata)),
             equipment(core)[0][:3], items, boots, _text(row.get("skillOrder") or raw.get("skillOrder")),
-            low_sample=bool(row.get("lowSampleWarning")))
+            low_sample=bool(row.get("lowSampleWarning")),
+            augment_scores=tuple(_scores(_dict(row.get("augmentScores")))))
     if not builds:
         return None
+    ranking = _dict(raw.get("ranking"))
+    summary = _dict(raw.get("gameplay")).get("summary")
+    tips = tuple(_text(x, 180) for x in summary[:3] if _text(x)) if isinstance(summary, list) else ()
     return HeroPlaystyles(str(hid), slug, _text(raw.get("defaultBuildKey")), tuple(builds.values()),
                           tuple(parse_specials(special or {}, metadata)), tuple(_entries(raw.get("summonerSpells"), {}, equipment_data=False)),
-                          _text(site.get("version")), _text(site.get("dataDate")))
+                          _text(site.get("version")), _text(site.get("dataDate")), combinations=tuple(_pairs(raw)),
+                          gameplay_summary=tips, blue_win_rate=_rate(ranking.get("blueWinRate")),
+                          red_win_rate=_rate(ranking.get("redWinRate")))
 
 
 def fallback(hid, panel, metadata):
@@ -289,6 +351,11 @@ class PlaystyleCache:
             self._closed = True
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._session.close()
+
+    def peek(self, hid):
+        """旁路查询本人流派，不调度下载，也不抢占正在预览的英雄。"""
+        with self._lock:
+            return self._results.get(str(hid))
 
     def get(self, hid):
         hid = str(hid)

@@ -24,7 +24,7 @@ from ..config import OVERLAY_BGS
 from ..recommend import NODATA_NOTE
 from ..vision import window as win
 from .. import patch
-from . import single_instance
+from . import match_notes, single_instance
 from .build_widget import BuildWidget
 from .overlay_visibility import (AUTO_HIDE_SECONDS, FIRST_OFFER_HIDE_SECONDS, PIN_MAX_SECONDS,
                                  OverlayVisibilityController, absolute_position, relative_position,
@@ -346,12 +346,10 @@ class BadgeLayer(_Layer):
                 meta.insert(0, "未识别英雄 · 按全英雄数据")
             if meta:
                 lines.append(" · ".join(meta))
-            badges = []
+            badges = recommend.synergy_badges(r)
             if r.get("special_matches"):
                 tag, _, name = r["special_matches"][0]
                 badges.append(f"{tag}·{name[:7]}")
-            if r.get("item_synergy"):
-                badges.append("装备契合")
             if badges:
                 lines.append("  ".join(badges))
             # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
@@ -411,7 +409,7 @@ class BadgeLayer(_Layer):
             p.setFont(f_small)
             p.setPen(QColor(225, 228, 235))
             for k, ln in enumerate(lines):
-                synergy = k == len(lines) - 1 and (r.get("special_matches") or r.get("item_synergy"))
+                synergy = k == len(lines) - 1 and (r.get("special_matches") or recommend.synergy_badges(r))
                 p.setPen(QColor("#ffdc80" if synergy else "#b9c4d4" if k else "#edf3fa"))
                 p.drawText(QRect(rect.x() + 4, rect.y() + 28 + 18 * k, rect.width() - 8, 18), Qt.AlignHCenter,
                            fm_small.elidedText(ln, Qt.ElideRight, rect.width() - 8))
@@ -527,6 +525,8 @@ def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> s
             txt += f" {_pct(b['win'])}"
         if show_win and my_win is not None and b.get("win") is not None and b["win"] > my_win:
             txt = f"<b style='color:#5fd38d'>{txt} ↑{(b['win'] - my_win) * 100:.1f}</b>"
+        if b.get("fills_gap"):
+            txt = "补位·" + txt
         if preview and str(b["hero_id"]).isdigit():
             txt = f"<a href='preview:{b['hero_id']}' style='color:#86caff'>{txt}</a>"
         items.append(txt)
@@ -538,7 +538,10 @@ def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> s
     head = "待选栏"
     if mine:
         head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}）"
-    return f"{head}：" + "、".join(items)
+    notes = [escape(note) for note in cs.get("notes", ())]
+    if items or not notes:
+        notes.append(f"{head}：" + "、".join(items))
+    return "<br>".join(notes)
 
 
 class ChampSelectLayer(_Layer):
@@ -603,6 +606,8 @@ class ChampSelectLayer(_Layer):
                 grade = s.get("grade") or ""
                 if kind == "bench":
                     color = QColor(95, 211, 141) if s in better else QColor(215, 218, 226)
+                    if s.get("fills_gap"):
+                        grade, color = "补", QColor("#ffdc87")
                     r = QRect(int(x0 - 4), int(y1 + 2), int(pw + 8), int(px * 1.45))
                 elif kind == "cards":  # 卡片正下方
                     color = win_color(rate)
@@ -843,6 +848,13 @@ class ControlPanel(QWidget):
         self._importing = None
         self._import_result = None
         self._import_until = 0.
+        self.assist_once = QPushButton("本局临时展开完整辅助")
+        self.assist_once.setFocusPolicy(Qt.NoFocus)
+        self.assist_once.setCheckable(True)
+        self.assist_once.hide()
+        self.assist_once.clicked.connect(self._assist_once)
+        self._assist_session = None
+        bg_row.addWidget(self.assist_once)
         bg_row.addWidget(self.import_status, 1)
         bg_row.addWidget(self.reimport)
         bg_row.addWidget(self.bg_btn, 0, Qt.AlignRight)
@@ -1041,6 +1053,12 @@ class ControlPanel(QWidget):
             self._refresh_body(self.engine.snapshot())
         self._place_body()
 
+    def _assist_once(self, checked):
+        snap = self.engine.snapshot()
+        self._assist_session = snap["match"].session_id if checked else None
+        self.update_from(snap)
+        self.give_back_focus()
+
     def _click_toggle(self):
         self.toggle(manual=True)
         self.give_back_focus()
@@ -1184,6 +1202,10 @@ class ControlPanel(QWidget):
         self.give_back_focus()
 
     def _link(self, href):
+        if match_notes.handle_link(self.engine, href):
+            self._refresh_body(self.engine.snapshot())
+            self.give_back_focus()
+            return
         if href.startswith("preview:"):
             snap = self.engine.snapshot()
             hid = href.partition(":")[2]
@@ -1352,6 +1374,11 @@ class ControlPanel(QWidget):
         self.restore_hero.setVisible(bool(snap.get("hero_manual") or snap.get("hero_source") == "preview"))
         hid = snap.get("hero_id")
         mode = getattr(self.engine.settings, "overlay_assist_mode", "smart")
+        session = getattr(snap.get("match"), "session_id", None)
+        if snap.get("phase") != "ingame" or session != self._assist_session or mode != "smart":
+            self._assist_session = None
+        if self._assist_session:
+            mode = "always"
         covered = snap.get("shop_set_covered", False)
         if snap.get("phase") != "ingame" or mode == "manual":
             self._brief_until = 0.
@@ -1421,6 +1448,11 @@ class ControlPanel(QWidget):
     def _refresh_body(self, snap):
         hid = snap.get("hero_id")
         preview = snap.get("hero_source") == "preview"
+        active = bool(self._assist_session and self._assist_session == getattr(snap.get("match"), "session_id", None))
+        self.assist_once.setVisible(snap.get("phase") == "ingame" and (active or bool(snap.get("shop_set_covered")))
+                                    and getattr(self.engine.settings, "overlay_assist_mode", "smart") == "smart")
+        self.assist_once.setChecked(active)
+        self.assist_once.setText("恢复智能协同" if active else "本局临时展开完整辅助")
         self.restore_hero.setVisible(bool(snap.get("hero_manual") or preview))
         self.restore_hero.setText("预览中 · 返回我的英雄" if preview and snap.get("champ_select") else "恢复自动")
         self.confirm_hero.setText("确认" if snap.get("phase") == "ingame" else "预览")
@@ -1448,6 +1480,8 @@ class ControlPanel(QWidget):
                 rating.append(f"出场 {_pct(r['pick'])}")
             head = self._with_hide_hint(h['name'], h['nick'], snap)
             hero_html = head + ("" if head.startswith("<table") else "<br>") + ' · '.join(rating)
+            if snap.get("balance"):
+                hero_html += "<br><span style='color:#bbd9ff;font-size:11px'>" + escape(snap["balance"]) + "</span>"
         else:
             hero_html = self._with_hide_hint(None, None, snap)
         if self.hero_label.text() != hero_html:
@@ -1457,7 +1491,7 @@ class ControlPanel(QWidget):
         head_has_hint = bool(snap.get("phase") == "ingame" and snap.get("settings", {}).get("overlay_on_demand"))
         parts = []
         cs = snap.get("champ_select")
-        if cs and (cs.get("bench") or cs.get("cards")):
+        if cs and (cs.get("bench") or cs.get("cards") or cs.get("notes")):
             parts.append(champ_select_summary(cs, show_win, preview=True))
         mine = (cs or {}).get("mine")
         if not mine or (self._import_result and (self._import_result[0] != mine or time.monotonic() >= self._import_until)):
@@ -1489,6 +1523,10 @@ class ControlPanel(QWidget):
         self._style_links = {}
         ev = snap.get("evaluation")
         edge_links = []
+        descriptions = []
+        picks = match_notes.augment_links(snap, compact=True)
+        if picks:
+            parts.append(picks)
         if ev:
             waiting = any((snap.get("offer") or {}).get("pending_columns") or ())
             advice = "卡片更新中，等待识别确认" if waiting else ev['advice']
@@ -1498,7 +1536,9 @@ class ControlPanel(QWidget):
                 index = card.get("index", 0)
                 if index < len(pending) and pending[index]:
                     continue
-                badges = ["装备契合"] if card.get("item_synergy") else []
+                if card.get("desc"):
+                    descriptions.append(escape((card.get("name") or "") + " · " + card["desc"]).replace("\n", "<br>"))
+                badges = recommend.synergy_badges(card)
                 for tag, key, title in card.get("special_matches", ()):
                     href = f"style:{len(self._style_links)}"
                     self._style_links[href] = key, hid
@@ -1511,8 +1551,16 @@ class ControlPanel(QWidget):
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False), snap.get("gold") if snap.get("phase") == "ingame" else None)
+                                 snap.get("live_connected", False))
+        self.info.setToolTip("<p>" + "<br>".join(descriptions) + "</p>" if descriptions else "")
+        parts.extend(descriptions)
+        counters = match_notes.counter_text(snap, compact=True)
+        if counters:
+            parts.append(counters)
         if d:
+            tips = match_notes.gameplay(d.get("playstyles"))
+            if tips:
+                parts.append(tips)
             if d.get("playstyles") and d["playstyles"].source == "fallback":
                 band = escape(d.get("core_band") or "全体")
                 parts.append(f"<span style='color:#9baec3'>本地出装 · 核心三件 {band}</span>")

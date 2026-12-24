@@ -55,6 +55,28 @@ def _read(path: Path):
         return None
 
 
+BALANCE = Path(__file__).with_name("aram_balance.json")
+BALANCE_LABELS = {
+    "dmg_dealt": "输出", "dmg_taken": "承伤", "healing": "治疗", "shielding": "护盾",
+    "ability_haste": "技能急速", "tenacity": "韧性", "total_as": "攻速", "energyregen_mod": "能量回复",
+}
+
+
+def balance_text(row):
+    if not isinstance(row, dict):
+        return ""
+    parts = []
+    for field, label in BALANCE_LABELS.items():
+        value = row.get(field)
+        if type(value) not in (float, int) or not -100 <= value <= 200:
+            continue
+        haste = field == "ability_haste"
+        change = value if haste else round((value - 1) * 100, 2)
+        if change:
+            parts.append(f"{label}{change:+g}" + ("" if haste else "%"))
+    return "乱斗平衡：" + " · ".join(parts) if parts else ""
+
+
 BUNDLED_STATIC = Path(__file__).with_name("static_bundled.json")
 
 
@@ -98,6 +120,9 @@ def _write(path: Path, data) -> None:
 class DataStore:
     def __init__(self, root: Path, refresh_hours: float = 6.0, *, managed: bool = False):
         self.root = Path(root)
+        balance = _read(BALANCE)
+        rows = balance.get("heroes") if isinstance(balance, dict) else None
+        self.aram_balance = rows if isinstance(rows, dict) else {}
         self.refresh_s = refresh_hours * 3600
         self._lock = threading.RLock()
         cached = _read(self.root / "static.json")

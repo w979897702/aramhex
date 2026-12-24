@@ -19,6 +19,40 @@ class LiveSnapshot:
     is_dead: bool
     items: tuple[int, ...]
     game_mode: str
+    enemies: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    result: str = "unknown"
+
+
+def _result(events):
+    rows = events.get("Events") if isinstance(events, dict) else None
+    for event in reversed(rows if isinstance(rows, list) else ()):
+        if isinstance(event, dict) and event.get("EventName") == "GameEnd":
+            result = event.get("Result")
+            if result in ("Win", "Lose"):
+                return result
+    return "unknown"
+
+
+def _enemies(players, mine):
+    """只保留对方英雄标识和装备编号。阵营不明时不猜测。"""
+    team = mine.get("team")
+    if team not in ("ORDER", "CHAOS"):
+        return ()
+    other = "CHAOS" if team == "ORDER" else "ORDER"
+    result = []
+    for row in players:
+        if not isinstance(row, dict) or row.get("team") != other:
+            continue
+        name = row.get("rawChampionName") or row.get("championName")
+        if not isinstance(name, str) or not name or len(name) > 120:
+            continue
+        items = row.get("items")
+        ids = tuple(item["itemID"] for item in (items[:32] if isinstance(items, list) else ())
+                    if isinstance(item, dict) and type(item.get("itemID")) is int and 0 < item["itemID"] < 10**7)
+        result.append((name, ids))
+        if len(result) == 5:
+            break
+    return tuple(result)
 
 
 @cache
@@ -121,7 +155,8 @@ def parse_live(data) -> LiveSnapshot | None:
             return None
         slots.append((slot, iid))
     return LiveSnapshot(champ[:120], float(at), float(gold) if gold is not None else None, level, dead,
-                        tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32])
+                        tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32],
+                        _enemies(players, mine), _result(data.get("events")))
 
 
 class LiveClientPoller:

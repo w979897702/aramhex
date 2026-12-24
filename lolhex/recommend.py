@@ -60,6 +60,12 @@ def display_name(aid: str, name: str) -> str:
     return f"{name}（强化 {PENTAKILL[aid]}）" if aid in PENTAKILL and name else name
 
 
+def augment_name(store, aid):
+    from .i18n import chinese_augment_name
+    name = (store.augments.get(aid) or {}).get("name") or chinese_augment_name(aid) or aid
+    return display_name(aid, name)
+
+
 def pentakill_rates(store, hero_id: str | None) -> dict | None:
     """本英雄（没认出英雄时用全英雄）选五杀乐队 Q / W / E / R 的局数和胜率。一项数据都没有返回 None。
     用全体数据（不分分段）：这几张卡局数本来就少，再分段更不可信。"""
@@ -180,9 +186,26 @@ def _cards(slots) -> str:
     return "四张" if len(slots) == 4 else "三张"
 
 
-def decorate_synergies(evaluation, styles, owned):
+def _matches(aid, name, names, ids):
+    return aid in ids or any(title == name and (i >= len(ids) or not ids[i]) for i, title in enumerate(names))
+
+
+def synergy_badges(card):
+    badges = []
+    if card.get("combo_with"):
+        badges.append("已选连携")
+    if card.get("flow_synergy"):
+        badges.append("流派契合")
+    if card.get("item_synergy"):
+        badges.append("装备契合")
+    return badges
+
+
+def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=None):
     """仅装饰展示快照，不改评分、建议或卡片顺序。"""
     from .item_rules import AUGMENT_ITEMS
+    picked = set(map(str, picked_augments))
+    build = styles.select(active) if getattr(styles, "builds", ()) else None
     for card in (evaluation or {}).get("slots", ()):
         aid = str(card.get("augment_id") or "")
         if not aid:
@@ -190,12 +213,21 @@ def decorate_synergies(evaluation, styles, owned):
         name = card.get("name")
         matches = []
         for special in getattr(styles, "specials", ()):
-            if name in special.required_augments:
+            if _matches(aid, name, special.required_augments, getattr(special, "required_ids", ())):
                 matches.append(("必备", special.key, special.name))
-            elif name in special.priority_augments:
+            elif _matches(aid, name, special.priority_augments, getattr(special, "priority_ids", ())):
                 matches.append(("优先", special.key, special.name))
         if matches:
             card["special_matches"] = sorted(matches, key=lambda row: row[0] != "必备")
+        partners = {other for pair in getattr(styles, "combinations", ()) if pair.games >= pair.minimum
+                    and aid in pair.ids for other in pair.ids if other != aid and other in picked}
+        if partners:
+            card["combo_with"] = tuple(sorted(partners))
+        # 流派相对提升至少两个百分点，且达到来源样本门槛，仅作角标。
+        if not getattr(build, "low_sample", False) and any(
+                score.id == aid and score.games >= score.minimum and score.flow_delta >= .02
+                for score in getattr(build, "augment_scores", ())):
+            card["flow_synergy"] = True
         if aid in AUGMENT_ITEMS and not AUGMENT_ITEMS[aid].isdisjoint(owned):
             card["item_synergy"] = True
 

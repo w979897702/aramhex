@@ -64,7 +64,7 @@ def test_shared_tabs_and_tooltips(store, tmp_path):
         engine.stop()
 
 
-def test_compact_gold_and_cached_icons(tmp_path, store, monkeypatch):
+def test_compact_ownership_and_cached_icons(tmp_path, store, monkeypatch):
     import pytest
     from PySide6.QtGui import QPixmap
     from lolhex.data.playstyles import HeroPlaystyles, ItemEntry, PlaystyleBuild
@@ -79,20 +79,18 @@ def test_compact_gold_and_cached_icons(tmp_path, store, monkeypatch):
     build = PlaystyleBuild("ap", "法术流", .532, .21, core=(ItemEntry(3031, "无尽", price=3000),))
     styles = HeroPlaystyles("17", "teemo", "ap", (build,))
     try:
-        widget.render(styles, gold=3000, live_connected=True)
+        widget.render(styles, live_connected=True)
         assert widget.tabs.tabText(0) == "法术流 53%"
-        assert "热度" in widget.summary.text() and "3000" in widget.summary.text()
+        assert widget.summary.text() == "热度 21.0%"
         icon = widget._icons[0][0]
-        assert "金币足够" in icon.toolTip() and "#f6ce66" in icon.styleSheet()
-        assert len(widget._pixmaps) == 1 and not icon.dot.isHidden() and "2px solid" in icon.styleSheet()
+        assert "无尽 · 3000 金币" in icon.toolTip() and icon.mark.isHidden()
+        assert len(widget._pixmaps) == 1 and "2px solid" not in icon.styleSheet()
+        assert icon.findChildren(QLabel) == [icon.mark]
         monkeypatch.setattr("lolhex.ui.build_widget.QPixmap", lambda *_: pytest.fail("不应重复解码图标"))
-        widget.render(styles, owned_items=(3031,), gold=3000, live_connected=True)
-        assert "金币足够" not in icon.toolTip() and "已拥有" in icon.toolTip()
-        widget.render(styles, gold=2999, live_connected=True)
-        assert "金币足够" not in icon.toolTip() and "还差 1 金币" in icon.toolTip() and icon.dot.isHidden()
-        assert "还差 1" in widget.summary.text() and "按全价估算" in widget.summary.text()
-        widget.render(styles, gold=4000)
-        assert "金币" not in widget.summary.text() and "金币足够" not in icon.toolTip()
+        widget.render(styles, owned_items=(3031,), live_connected=True)
+        assert not icon.mark.isHidden() and "已拥有" in icon.toolTip()
+        widget.render(styles, live_connected=True)
+        assert icon.mark.isHidden() and "已拥有" not in icon.toolTip()
     finally:
         widget.close()
         engine.stop()

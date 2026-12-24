@@ -38,8 +38,7 @@ class BuildWidget(QWidget):
         self._key = self._styles = self._tabs_key = None
         self._icons = []
         self._pixmaps = {}
-        self._gold = None
-        self._owned = frozenset()
+        self._owned = ()
         self._version = -1
         self._icon_version = None
         self._suggestion = None
@@ -201,12 +200,11 @@ class BuildWidget(QWidget):
             return
         key = self.tabs.tabData(index)
         if self.engine.set_playstyle(key, self._styles.hero_id):
-            self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected,
-                        self._gold)
+            self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected)
             self.style_changed.emit(key)
 
     def render(self, styles, active_style_key=None, owned_items=(), suggested_style=None, show_win=True,
-               live_connected=False, gold=None):
+               live_connected=False):
         self._suggested_key, self._connected = suggested_style, live_connected
         if not styles or not styles.builds:
             self.hide()
@@ -216,14 +214,8 @@ class BuildWidget(QWidget):
             self.all_styles.setChecked(False)
         self._styles = styles
         build = styles.select(active_style_key)
-        gold = int(gold) if live_connected and gold is not None else None
-        details = [] if gold is None else [f"金币 {gold}"]
-        have_ids = {base_item(i) for i in owned_items}
-        core = build.items if isinstance(build, SpecialPlay) else build.core
-        target = next((e for e in core if base_item(e.id) not in have_ids), None)
-        if gold is not None and target and target.price:
-            gap = max(0, target.price - gold)
-            details.append(f"{target.name} {target.price} · " + (f"还差 {gap}" if gap else "可买") + "（按全价估算）")
+        owned = tuple(sorted(owned_items))
+        details = []
         if self.compact and not isinstance(build, SpecialPlay):
             if build.pick_rate is not None:
                 details.append(f"热度 {build.pick_rate:.1%}")
@@ -282,7 +274,6 @@ class BuildWidget(QWidget):
             self.suggestion.setToolTip(title)
             self.suggestion.setText(self.suggestion.fontMetrics().elidedText(title, Qt.ElideRight, 235 if self.compact else 430))
         icons = self.engine.icons
-        owned = frozenset(owned_items)
         early = early_items(build, owned) if live_connected else ()
         if self._key != (styles, build.key, early):
             self._key = styles, build.key, early
@@ -294,29 +285,18 @@ class BuildWidget(QWidget):
             self._pixmaps.clear()
             self._icon_version = version
         refresh = self._version != version
-        if refresh or self._owned != owned or self._gold != gold:
-            self._owned, self._gold = owned, gold
+        if refresh or self._owned != owned:
+            self._owned = owned
+            have_ids = {base_item(i) for i in owned}
             for label, entry, kind in self._icons:
                 if refresh:
                     self._paint_icon(icons, label, entry, kind)
                 have = kind == "item" and base_item(entry.id) in have_ids
-                affordable = kind == "item" and not have and gold is not None and 0 < (entry.price or 0) <= gold
-                gap = entry.price - gold if kind == "item" and gold is not None and entry.price and not have else None
-                if getattr(label, "_state", None) == (have, gap):
+                if getattr(label, "_owned", None) == have:
                     continue
-                if getattr(label, "_frame", None) != (have, affordable):
-                    label._frame = have, affordable
-                    color = "#f6ce66" if affordable else "#415269" if self.compact else "#cbd7e7"
-                    bg, fg = ("#212c3a", "#c9d6ea") if self.compact else ("#eef3fb", "#304669")
-                    label.setStyleSheet(f"QLabel{{background:{bg};color:{fg};border:{2 if affordable else 1}px solid {color};border-radius:4px}}"
-                                       + ("QToolTip{background:#111d2d;color:#eff6ff;border:1px solid #536788;padding:6px}" if self.compact else ""))
-                    label.mark.setVisible(have)
-                    label.dot.setVisible(affordable)
-                label._state = have, gap
-                note = "✓ 已拥有" if have else ""
-                if gap is not None:
-                    note = ("金币足够" if affordable else f"还差 {gap} 金币") + "（按全价估算）"
-                tip = tooltip(entry) + ("<br>" + note if note else "")
+                label._owned = have
+                label.mark.setVisible(have)
+                tip = tooltip(entry) + ("<br>✓ 已拥有" if have else "")
                 label.setToolTip(f'<table width="240"><tr><td>{tip}</td></tr></table>' if self.compact else tip)
             self._version = version  # 绘制途中如有后台下载完成，下一帧仍会补图。
 
@@ -354,6 +334,11 @@ class BuildWidget(QWidget):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
+        if self.compact:
+            icon_style = ("QLabel{background:#212c3a;color:#c9d6ea;border:1px solid #415269;border-radius:4px}"
+                          "QToolTip{background:#111d2d;color:#eff6ff;border:1px solid #536788;padding:6px}")
+        else:
+            icon_style = "QLabel{background:#eef3fb;color:#304669;border:1px solid #cbd7e7;border-radius:4px}"
 
         def row(name, entries, kind="item", arrows=False, note=None):
             if not entries:
@@ -375,18 +360,13 @@ class BuildWidget(QWidget):
                 label = QLabel()
                 label.setAlignment(Qt.AlignCenter)
                 label.setFixedSize(size, size)
-                label.setStyleSheet("background:#212c3a;color:#c9d6ea;border:1px solid #415269;border-radius:4px")
-                label.setToolTip(tooltip(entry))
+                label.setStyleSheet(icon_style)
                 label.setAccessibleName(entry.name)
                 label.mark = QLabel("✓", label)
                 label.mark.setGeometry(0, 0, size, size)
                 label.mark.setAlignment(Qt.AlignCenter)
                 label.mark.setStyleSheet("background:rgba(8,27,32,125);color:#82ffad;font:bold 21px;border:none")
                 label.mark.setAttribute(Qt.WA_TransparentForMouseEvents)
-                label.dot = QLabel(label)
-                label.dot.setGeometry(size - 10, size - 10, 8, 8)
-                label.dot.setStyleSheet("background:#ffdc66;border:1px solid #815508;border-radius:4px")
-                label.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
                 self._icons.append((label, entry, kind))
                 line.addWidget(label)
             if note:
@@ -404,6 +384,8 @@ class BuildWidget(QWidget):
         row("召唤师", styles.summoners, "spell")
         if isinstance(build, SpecialPlay):
             layout.addWidget(_label(build.summary))
+            if build.archmage_loop:
+                layout.addWidget(_label("大法师循环  " + " → ".join(build.archmage_loop)))
             if build.required_augments:
                 required = _label("必备海克斯  " + "、".join(build.required_augments))
                 required.setStyleSheet(("color:#ffdc87;background:#372f22" if self.compact else

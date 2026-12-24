@@ -31,7 +31,7 @@ def by_win(rows: list[dict], min_games: int = 0) -> list[dict]:
     return sorted(keep, key=lambda x: -x["win"])
 
 
-def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True) -> dict | None:
+def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True, peek: bool = False) -> dict | None:
     hid = store.resolve_hero(hero_key)
     if not hid:
         return None
@@ -129,5 +129,6 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True) -> 
     dataset = getattr(store, "dataset", None)
     metadata = dataset.optional_table("item_metadata.json") if hasattr(dataset, "optional_table") else {}
     cache = getattr(store, "playstyles", None)
-    panel["playstyles"] = (cache.get(hid) if cache else None) or fallback(hid, panel, metadata)
+    current = (cache.peek(hid) if peek else cache.get(hid)) if cache else None
+    panel["playstyles"] = current or fallback(hid, panel, metadata)
     return panel

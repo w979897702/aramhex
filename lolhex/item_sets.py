@@ -61,6 +61,15 @@ def imported_styles(hero_id, hero_name, styles):
     return {row["uid"][len(prefix):]: row["title"] for row in build_item_sets(hero_id, hero_name, styles)}
 
 
+def block_fingerprints(hero_id, styles):
+    """只比较实际写进商店的块名和有序装备，不受热度、样本量等刷新影响。"""
+    prefix = f"{UID_PREFIX}{hero_id}-"
+    return {row["uid"][len(prefix):]:
+            tuple((block["type"], tuple((i["id"], i["count"]) for i in block["items"]))
+                  for block in row["blocks"])
+            for row in build_item_sets(hero_id, "", styles)}
+
+
 def merge_item_sets(existing: dict, new_sets: list[dict], timestamp_ms: int | None = None) -> dict:
     """不原地修改客户端响应。无法确认列表结构时拒绝写回。"""
     if not isinstance(existing, dict) or not isinstance(existing.get("itemSets"), list):

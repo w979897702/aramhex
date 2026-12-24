@@ -30,6 +30,8 @@ from ..data.public import BANDS
 from . import autostart, theme
 from .badgepos import POSITIONS as BADGE_POSITIONS, BadgePosPreview
 from .build_widget import BuildWidget
+from . import match_notes
+from .reference import HistoryPage, ReferencePage
 from .data_status import data_status_html
 from .herosearch import hero_completer
 
@@ -339,6 +341,7 @@ class MainWindow(QMainWindow):
         hl = _card_layout(hc)
         self.hero_label = QLabel()
         self.hero_label.setTextFormat(Qt.RichText)
+        self.hero_label.setWordWrap(True)
         hl.addWidget(self.hero_label)
         self.cs_label = QLabel()  # 选人界面：待选栏按胜率排序的汇总
         self.cs_label.setTextFormat(Qt.RichText)
@@ -410,6 +413,21 @@ class MainWindow(QMainWindow):
         l1.addLayout(item_row)
         self.build_widget = BuildWidget(engine)
         l1.addWidget(self.build_widget, 0, Qt.AlignTop)
+        self.match_notes = QLabel()
+        self.match_notes.setWordWrap(True)
+        self.match_notes.setTextFormat(Qt.RichText)
+        self.match_notes.linkActivated.connect(self._match_link)
+        self.match_notes.hide()
+        l1.addWidget(self.match_notes)
+        self.counter_guide = QPushButton("针对装速查")
+        self.counter_guide.setCheckable(True)
+        self.counter_help = QLabel("对方回复多可看重伤（鬼书、荆棘之甲），偏法术可看魔抗，偏物理可看护甲。"
+                                   "高血量可看百分比伤害，高抗性可看对应穿透。定位与装备仅供参考。")
+        self.counter_help.setWordWrap(True)
+        self.counter_help.hide()
+        self.counter_guide.toggled.connect(self.counter_help.setVisible)
+        l1.addWidget(self.counter_guide, 0, Qt.AlignLeft)
+        l1.addWidget(self.counter_help)
         l1.addWidget(self.tab_hero)
         l1.addStretch(1)
         # 出装、加点很长：放进滚动区，不然标签页按最高的一页定高度，选了英雄后设置页的「检查更新」被挤出窗口
@@ -426,6 +444,12 @@ class MainWindow(QMainWindow):
         l2.setSpacing(10)
         self.offer_advice = QLabel("未在选海克斯")
         self.offer_advice.setWordWrap(True)
+        self.augment_record = QLabel()
+        self.augment_record.setWordWrap(True)
+        self.augment_record.setTextFormat(Qt.RichText)
+        self.augment_record.linkActivated.connect(self._match_link)
+        self.augment_record.hide()
+        l2.addWidget(self.augment_record)
         l2.addWidget(self.offer_advice)
         grid = self.offer_grid = QGridLayout()
         self._offer_columns = 3
@@ -461,6 +485,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(offers, "海克斯选择")
 
         self.tabs.addTab(self._settings_tab(), "设置")
+        self.reference = ReferencePage(engine.store)
+        self.history_page = HistoryPage(engine)
+        self.tabs.addTab(self.reference, "梯度与图鉴")
+        self.tabs.addTab(self.history_page, "我的对局")
+        self.reference.hero_clicked.connect(self._open_build)
+        self.tabs.currentChanged.connect(self._refresh_page)
+        self.band_box.currentIndexChanged.connect(self._refresh_page)
         lay.addWidget(self.tabs, 1)
         # 小屏或高缩放时保留完整内容，允许滚动，不让底部操作落到屏幕外。
         root.setMinimumWidth(640)
@@ -1344,8 +1375,14 @@ class MainWindow(QMainWindow):
         self.btn_update.setEnabled(True)
         self.btn_update.setText("重试更新")
 
+    def _sync_tray_update(self):
+        tray = getattr(self, "tray", None)
+        if hasattr(tray, "sync_update"):
+            tray.sync_update()
+
     def _discard_staged_update(self):
         staged, self._staged_update = self._staged_update, None
+        self._sync_tray_update()
         if staged and staged["kind"] == "patch":
             patch.discard_prepared(staged["payload"])
 
@@ -1386,6 +1423,7 @@ class MainWindow(QMainWindow):
                 staged["prompted"] = False  # 提示期间又进入选人，下次回大厅再问
             else:
                 self._apply_staged_update()
+        self._sync_tray_update()
 
     def _apply_staged_update(self):
         if self._busy():
@@ -1393,6 +1431,7 @@ class MainWindow(QMainWindow):
             return
         # 已交给更新程序的暂存目录要留到助手退出后，由补丁脚本接手清理。
         staged, self._staged_update = self._staged_update, None
+        self._sync_tray_update()
         if staged["kind"] == "patch":
             self._apply_patch(staged["payload"])
         else:
@@ -1463,6 +1502,26 @@ class MainWindow(QMainWindow):
         comp.popup().setObjectName("heroPopup")
         self.search.setCompleter(comp)
 
+    def _match_link(self, href):
+        if match_notes.handle_link(self.engine, href):
+            self.refresh()
+
+    def _refresh_page(self):
+        page = self.tabs.currentWidget()
+        if page in (self.reference, self.history_page):
+            page.refresh()
+
+    def _open_build(self, hid):
+        # 对局中翻阅其他英雄时留在资料页，避免把查资料误当作手动纠偏。
+        snap = self.engine.snapshot()
+        if snap["phase"] == "ingame" and hid != snap["hero_id"]:
+            self.reference.show_builds(self.engine, hid)
+            return
+        if snap["phase"] != "ingame":
+            self._preview_link("preview:" + hid)
+        self.tabs.setCurrentIndex(0)
+        self.tabs.widget(0).verticalScrollBar().setValue(0)
+
     def _preview_link(self, href):
         hid = href.partition(":")[2]
         if href.startswith("preview:") and self.engine.snapshot()["phase"] != "ingame":
@@ -1526,6 +1585,7 @@ class MainWindow(QMainWindow):
     def refresh(self):
         if not self.isVisible():
             return
+        self._refresh_page()
         snap = self.engine.snapshot()
         self._ensure_completer()
         dd = snap.get("data", {})
@@ -1575,11 +1635,11 @@ class MainWindow(QMainWindow):
                 rating.append(f"出场率 {_pct(r['pick'])}")
             self.hero_label.setText(
                 f"<span style='font-size:18px'><b>{h['name']}</b></span> {h['nick']}<br>"
-                f"{' · '.join(rating)}")
+                f"{' · '.join(rating)}" + (f"<br>{escape(snap['balance'])}" if snap.get("balance") else ""))
         else:
             self.hero_label.setText("<b>未识别到英雄，请手动选择</b>")
         cs = snap.get("champ_select")
-        if cs and (cs.get("bench") or cs.get("cards")):
+        if cs and (cs.get("bench") or cs.get("cards") or cs.get("notes")):
             from .overlay import champ_select_summary
             self.cs_label.setText(champ_select_summary(cs, show_win, preview=True).replace("#86caff", "#2558b8").replace("#5fd38d", "#16734f"))
             self.cs_label.show()
@@ -1589,7 +1649,15 @@ class MainWindow(QMainWindow):
 
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False), snap.get("gold") if snap.get("phase") == "ingame" else None)
+                                 snap.get("live_connected", False))
+        picks = match_notes.augment_links(snap)
+        self.augment_record.setText(picks)
+        self.augment_record.setVisible(bool(picks))
+        notes = [match_notes.counter_text(snap), match_notes.gameplay((d or {}).get("playstyles"))]
+        self.match_notes.setText("<br>".join(filter(None, notes)))
+        self.match_notes.setVisible(any(notes))
+        self.counter_guide.setVisible(bool(hid))
+        self.counter_help.setVisible(bool(hid) and self.counter_guide.isChecked())
         key = (hid, d.get("date"), d.get("data_revision"), d.get("official_revision"),
                d.get("official_origin"), self.engine.icons.version, dd.get("band_effective"), show_win) if d else None
         if d and self._panel_hero != key:
@@ -1629,6 +1697,7 @@ class MainWindow(QMainWindow):
             self.offer_advice.setText("<span style='color:#777'>未在选海克斯</span>")
             for lab in self.offer_cards:
                 lab.setText("")
+                lab.setToolTip("")
             return
         waiting = any(pending or ())
         pk = recommend.pentakill_text(ev.get("pentakill")) if not waiting else ""
@@ -1636,6 +1705,8 @@ class MainWindow(QMainWindow):
         self.offer_advice.setText(f"<b style='font-size:15px'>{advice}</b>"
                                   + (f"<br><span style='color:#7a4fd0'>{escape(pk)}</span>" if pk else ""))
         for lab, r in zip(self.offer_cards, ev["slots"]):
+            if hasattr(lab, "setToolTip"):
+                lab.setToolTip("")
             if pending and r["index"] < len(pending) and pending[r["index"]]:
                 lab.setText("<span style='color:#777'>识别中…</span>")
                 continue
@@ -1661,12 +1732,20 @@ class MainWindow(QMainWindow):
                     warn = "⚠ 样本太少" if r.get("thin") == "too_few" else "样本偏少"
                     s += f" · <span style='color:#ff7a6b'>{warn}</span>"
                 lines.append(s)
+            badges = recommend.synergy_badges(r)
+            badges.extend(f"{tag}·{name}" for tag, _, name in r.get("special_matches", ()))
+            if badges:
+                lines.append("<b style='color:#8a5a00'>" + escape(" · ".join(badges)) + "</b>")
             hint = r.get("item_hint") or {}
             preferred = [row["name"] for row in hint.get("items", ()) if row.get("preferred")]
             if preferred:
                 lines.append("流派首件 · " + escape("、".join(preferred)))
             if hint.get("inventory_note"):
                 lines.append(escape(hint["inventory_note"]))
+            if r.get("desc"):
+                desc = escape(r["desc"]).replace("\n", "<br>")
+                lines.append(desc)
+                lab.setToolTip("<p>" + desc + "</p>")
             lab.setText("<br>".join(lines))
 
     # ---------- 窗口行为 ----------
@@ -1735,6 +1814,10 @@ class Tray(QSystemTrayIcon):
         m.addAction("退出", self.quit)
         self.setContextMenu(m)
         self._menu = m
+        self.act_restart = QAction(m)
+        self.act_restart.triggered.connect(lambda: window._start_update())
+        self.sync_update()
+        m.aboutToShow.connect(self.sync_update)
         self.activated.connect(self._activated)
         self.timer = QTimer()
         self.timer.timeout.connect(self._tooltip)
@@ -1743,6 +1826,15 @@ class Tray(QSystemTrayIcon):
     def _activated(self, reason):
         if reason in (QSystemTrayIcon.DoubleClick, QSystemTrayIcon.Trigger):
             self.window.show_and_raise()
+
+    def sync_update(self):
+        staged = getattr(self.window, "_staged_update", None)
+        if staged and staged["prompted"]:
+            self.act_restart.setText(f"重启更新到 v{staged['version']}")
+            if self.act_restart not in self._menu.actions():
+                self._menu.insertAction(self.act_auto, self.act_restart)
+        else:
+            self._menu.removeAction(self.act_restart)
 
     def sync_autostart(self) -> None:
         _set_checked_quietly(self.act_auto, autostart.is_enabled())

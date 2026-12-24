@@ -41,6 +41,8 @@ class LcuChampSelect:
     session_id: str
     game_mode: str = ""
     map_id: int = 0
+    my_spells: tuple[int, ...] = ()
+    side: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +88,7 @@ def parse_select(data):
         return None
     cell = data.get("localPlayerCellId")
     mine, team, bench = None, [], []
+    spells, side = (), None
     for row in data["myTeam"]:
         if not isinstance(row, dict):
             continue
@@ -94,6 +97,11 @@ def parse_select(data):
             team.append(champ)
         if type(cell) is int and row.get("cellId") == cell:
             mine = champ
+            pair = row.get("spell1Id"), row.get("spell2Id")
+            if all(_champ_id(i) for i in pair) and pair[0] != pair[1]:
+                spells = pair
+            if type(row.get("team")) is int and row["team"] in (1, 2):
+                side = row["team"]
     rows = data.get("benchChampions") or []
     if not isinstance(rows, list):
         return None
@@ -105,7 +113,7 @@ def parse_select(data):
         return None
     game_id = data.get("gameId")
     session = str(game_id) if type(game_id) in (int, str) else ""
-    return LcuChampSelect(mine, tuple(team), tuple(bench), session[:64])
+    return LcuChampSelect(mine, tuple(team), tuple(bench), session[:64], my_spells=spells, side=side)
 
 
 @cache
@@ -446,7 +454,8 @@ class LcuPoller(LiveClientPoller):
                 self.session.close()
                 mode, mid = "", 0
             self.status = "connected"
-            return LcuChampSelect(selected.mine, selected.team, selected.bench, selected.session_id, mode, mid)
+            return LcuChampSelect(selected.mine, selected.team, selected.bench, selected.session_id, mode, mid,
+                                  selected.my_spells, selected.side)
         except PermissionError:
             self.status = "permission_denied"
         except (OSError, HTTPException, ValueError):

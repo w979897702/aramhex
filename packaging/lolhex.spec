@@ -12,6 +12,7 @@ from version_resource import version_resource
 datas = collect_data_files("rapidocr")  # OCR 模型（.onnx）与配置（.yaml）
 datas += [("../lolhex/ui/*.png", "lolhex/ui")]  # 程序图标、界面样式用的小图标
 datas += [("../lolhex/data/bundled", "lolhex/data/bundled")]  # 内置统计数据（scripts/update_data.py）
+datas += [("../lolhex/data/aram_balance.json", "lolhex/data")]  # 大乱斗英雄平衡修正
 datas += [("../lolhex/data/hero_nicknames.json", "lolhex/data")]  # 英雄外号（网上常见叫法）
 datas += [("../lolhex/data/augment_aliases.json", "lolhex/data")]  # 三选一 OCR 常读错的海克斯名
 datas += [("../lolhex/data/i18n.json", "lolhex/data")]  # 外服名字表（scripts/update_i18n.py）
