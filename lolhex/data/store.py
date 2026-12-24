@@ -56,10 +56,31 @@ def _read(path: Path):
 
 
 BALANCE = Path(__file__).with_name("aram_balance.json")
+SPELL_COOLDOWNS = Path(__file__).with_name("spell_cooldowns.json")
 BALANCE_LABELS = {
     "dmg_dealt": "输出", "dmg_taken": "承伤", "healing": "治疗", "shielding": "护盾",
     "ability_haste": "技能急速", "tenacity": "韧性", "total_as": "攻速", "energyregen_mod": "能量回复",
 }
+
+
+def _spell_cooldowns():
+    data = _read(SPELL_COOLDOWNS)
+    heroes = data.get("heroes") if isinstance(data, dict) else None
+    if not isinstance(heroes, dict):
+        return {}
+    for hid, spells in heroes.items():
+        if not hid.isdecimal() or not isinstance(spells, dict) or not spells:
+            return {}
+        for key, spell in spells.items():
+            if key not in ("Q", "W", "E", "R") or not isinstance(spell, dict):
+                return {}
+            cd = spell.get("cd")
+            if (not isinstance(spell.get("ammo"), bool) or not isinstance(cd, list)
+                    or len(cd) != (3 if key == "R" else 5)
+                    or not all(type(x) in (int, float) and 0 <= x < 10**6 for x in cd)
+                    or not any(cd)):
+                return {}
+    return heroes
 
 
 def balance_text(row):
@@ -123,6 +144,7 @@ class DataStore:
         balance = _read(BALANCE)
         rows = balance.get("heroes") if isinstance(balance, dict) else None
         self.aram_balance = rows if isinstance(rows, dict) else {}
+        self.spell_cooldowns = _spell_cooldowns()
         self.refresh_s = refresh_hours * 3600
         self._lock = threading.RLock()
         cached = _read(self.root / "static.json")

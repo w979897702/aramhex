@@ -5,9 +5,11 @@ import json
 import logging
 import math
 import ssl
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from http.client import HTTPException, HTTPSConnection
+from types import MappingProxyType
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +23,8 @@ class LiveSnapshot:
     game_mode: str
     enemies: tuple[tuple[str, tuple[int, ...]], ...] = ()
     result: str = "unknown"
+    ability_levels: Mapping[str, int] | None = None
+    ability_haste: float | None = None
 
 
 def _result(events):
@@ -120,6 +124,21 @@ def _finite(value):
     return type(value) in (float, int) and 0 <= value < 10**9 and math.isfinite(value)
 
 
+def _abilities(active):
+    """只取本人四个槽位。缺失的等级保持未知，不和未学习的 0 级混用。"""
+    abilities = active.get("abilities")
+    levels = {}
+    if isinstance(abilities, dict):
+        for key in "QWER":
+            spell = abilities.get(key)
+            value = spell.get("abilityLevel") if isinstance(spell, dict) else None
+            if type(value) is int and value >= 0:
+                levels[key] = value
+    stats = active.get("championStats")
+    haste = stats.get("abilityHaste") if isinstance(stats, dict) else None
+    return MappingProxyType(levels) if levels else None, haste if _finite(haste) else None
+
+
 def parse_live(data) -> LiveSnapshot | None:
     if not isinstance(data, dict):
         return None
@@ -156,7 +175,7 @@ def parse_live(data) -> LiveSnapshot | None:
         slots.append((slot, iid))
     return LiveSnapshot(champ[:120], float(at), float(gold) if gold is not None else None, level, dead,
                         tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32],
-                        _enemies(players, mine), _result(data.get("events")))
+                        _enemies(players, mine), _result(data.get("events")), *_abilities(active))
 
 
 class LiveClientPoller:

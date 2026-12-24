@@ -250,7 +250,7 @@ class Engine(ItemSetSync):
         self._shop = ShopDetector()
         self._last_game = None
         self._game_recorded = False
-        self.state.update(match=self._match.snapshot, shop_open=False, offer_visible=False, shard_screen=None,
+        self.state.update(match=self._match.snapshot, live_hero_id=None, shop_open=False, offer_visible=False, shard_screen=None,
                           previous_choices=(), dismissed_counters=())
         self._lcu = None
 
@@ -313,6 +313,7 @@ class Engine(ItemSetSync):
                 changed = self.state["hero_id"] != hid
                 self._set(hero_id=hid, hero_source="liveclient", hero_candidates=[])
             styles = self._current_playstyles()
+            self.state["live_hero_id"] = hid
             last_hot = self._match.hot_scan_until
             self.state["match"] = self._match.update(self._match.session_id, sample, metadata, styles,
                                                      self.state.get("selected_style"))
@@ -455,7 +456,12 @@ class Engine(ItemSetSync):
                 s["selected_style"] = active.key
                 s["skill_order"] = getattr(active, "skill_order", "")
             match = s.get("match")
+            s.update(ability_levels=None, ability_haste=None)
             if match:
+                if (match.live_connected and s["phase"] == "ingame" and s["mode_allowed"]
+                        and s.get("live_hero_id") and s["live_hero_id"] == s.get("hero_id")):
+                    s["ability_levels"] = dict(match.ability_levels) if match.ability_levels else None
+                    s["ability_haste"] = match.ability_haste
                 s.update(owned_items=match.owned_items, live_connected=match.live_connected,
                          lcu_connected=match.lcu_connected, suggested_style=match.suggested_style,
                          purchased_after_first=match.purchased_after_first_offer,

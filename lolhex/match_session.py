@@ -1,5 +1,6 @@
 """单局状态仅在引擎锁内推进，只向界面发布不可变摘要。"""
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from time import monotonic
 from uuid import uuid4
@@ -24,6 +25,8 @@ class MatchSnapshot:
     picked_augments: tuple[str, ...] = ()
     live_connected: bool = False
     lcu_connected: bool = False
+    ability_levels: Mapping[str, int] | None = None
+    ability_haste: float | None = None
 
     def __deepcopy__(self, memo):
         return self
@@ -88,7 +91,8 @@ class MatchSession:
             self._suggestion = None
             if not disabled and prev.live_connected and monotonic() - self._last_live <= 2:
                 # 单次断流仍保留背包和阵亡状态。连续断流、长时间未刷新或关闭开关则立即清理。
-                self.snapshot = replace(prev, live_connected=False, suggested_style=None)
+                self.snapshot = replace(prev, live_connected=False, suggested_style=None,
+                                        ability_levels=None, ability_haste=None)
                 return self.snapshot
             self._baseline = None
             self._last_dead = None
@@ -134,6 +138,7 @@ class MatchSession:
         self.snapshot = MatchSnapshot(
             self.session_id, owned_items=sample.items, gold=sample.gold, is_dead=sample.is_dead,
             game_time=sample.game_time, level=sample.level, game_mode=sample.game_mode or prev.game_mode,
+            ability_levels=sample.ability_levels, ability_haste=sample.ability_haste,
             enemies=sample.enemies, picked_augments=prev.picked_augments,
             purchased_after_first_offer=purchased, death_event_seq=deaths, suggested_style=confirmed,
             first_legendary=self._first_legendary, live_connected=True)

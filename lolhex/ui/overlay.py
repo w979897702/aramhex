@@ -1578,7 +1578,7 @@ class ControlPanel(QWidget):
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False))
+                                 snap.get("live_connected", False), snap.get("ability_levels"), snap.get("ability_haste"))
         self.info.setToolTip("<p>" + "<br>".join(descriptions) + "</p>" if descriptions else "")
         parts.extend(descriptions)
         counters = match_notes.counter_text(snap, compact=True)

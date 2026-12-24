@@ -8,6 +8,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSizePolicy, QTabBar, QVBoxLayout, QWidget)
 
+from .. import archmage
 from ..data.playstyles import ItemEntry, SpecialPlay, item_metadata
 from ..item_rules import early_items, base_item
 
@@ -200,12 +201,15 @@ class BuildWidget(QWidget):
             return
         key = self.tabs.tabData(index)
         if self.engine.set_playstyle(key, self._styles.hero_id):
-            self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected)
+            self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected,
+                        self._ability_levels, self._ability_haste)
             self.style_changed.emit(key)
 
     def render(self, styles, active_style_key=None, owned_items=(), suggested_style=None, show_win=True,
-               live_connected=False):
+               live_connected=False, ability_levels=None, ability_haste=None):
         self._suggested_key, self._connected = suggested_style, live_connected
+        self._ability_levels = ability_levels if live_connected else None
+        self._ability_haste = ability_haste if live_connected else None
         if not styles or not styles.builds:
             self.hide()
             return
@@ -280,6 +284,15 @@ class BuildWidget(QWidget):
             self._icons.clear()
             self._fill(styles, build, early)
             self._version = -1
+        if self._loop_plan:
+            # 急速随装备与增益变化，只刷新文本，不重建装备行或重置滚动位置。
+            status = self._loop_plan.live_status(self._ability_levels, self._ability_haste)
+            if self._loop_live.text() != status:
+                self._loop_live.setText(status)
+                self._loop_live.setVisible(bool(status))
+                self.content.layout().activate()
+                if self.compact:
+                    self.fit_height(self._max_scroll_height)
         version = getattr(icons, "version", 0)
         if self._icon_version != version:
             self._pixmaps.clear()
@@ -329,6 +342,7 @@ class BuildWidget(QWidget):
                 self.scroll.setFixedHeight(target)
 
     def _fill(self, styles, build, early):
+        self._loop_plan = self._loop_live = None
         content = QWidget()
         content.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         layout = QVBoxLayout(content)
@@ -385,7 +399,21 @@ class BuildWidget(QWidget):
         if isinstance(build, SpecialPlay):
             layout.addWidget(_label(build.summary))
             if build.archmage_loop:
-                layout.addWidget(_label("大法师循环  " + " → ".join(build.archmage_loop)))
+                layout.addWidget(_label("大法师循环  " + " ⇄ ".join(build.archmage_loop)))
+                self._loop_plan = archmage.plan(styles.hero_id, build.archmage_loop,
+                                                getattr(self.engine.store, "spell_cooldowns", {}))
+                if self._loop_plan:
+                    guide = _label(self._loop_plan.recommendation)
+                    guide.setStyleSheet("color:#98e5fa" if self.compact else "color:#185486")
+                    layout.addWidget(guide)
+                    if self._loop_plan.warning:
+                        warning = _label(self._loop_plan.warning)
+                        warning.setStyleSheet("color:#ffcd88" if self.compact else "color:#934209")
+                        layout.addWidget(warning)
+                    self._loop_live = _label("")
+                    self._loop_live.setStyleSheet("color:#e1eafe" if self.compact else "color:#223b5b")
+                    self._loop_live.hide()
+                    layout.addWidget(self._loop_live)
             if build.required_augments:
                 required = _label("必备海克斯  " + "、".join(build.required_augments))
                 required.setStyleSheet(("color:#ffdc87;background:#372f22" if self.compact else

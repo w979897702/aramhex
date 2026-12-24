@@ -1651,7 +1651,7 @@ class MainWindow(QMainWindow):
 
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False))
+                                 snap.get("live_connected", False), snap.get("ability_levels"), snap.get("ability_haste"))
         picks = match_notes.augment_links(snap)
         self.augment_record.setText(picks)
         self.augment_record.setVisible(bool(picks))
