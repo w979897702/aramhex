@@ -33,7 +33,7 @@ from .autoshot import AutoShot
 
 from .data_status import data_status_html
 from .herosearch import hero_completer
-from .hotkey import GameHotkey
+from .hotkey import GameHotkey, parse_shortcut
 
 log = logging.getLogger(__name__)
 
@@ -724,13 +724,19 @@ def client_badge(rect) -> tuple[int, int, int]:
     return round(rect.right - right * s), round(rect.top + top * s), round(size * s)
 
 
-def _shortcut_text(settings):
-    mode = getattr(settings, "overlay_hotkey_mode", "legacy")
-    if mode == "alt":
-        return "Alt"
-    if mode == "custom" or (mode == "legacy" and cloud.feature("overlay_hotkey", False)):
+def _configured_shortcut(settings):
+    if getattr(settings, "overlay_hotkey_mode", "off") == "custom":
         return getattr(settings, "overlay_hotkey", "")
     return ""
+
+
+def _shortcut_text(settings):
+    """无效配置由注册服务提示，不在浮窗上显示为可用组合键。"""
+    try:
+        shortcut = parse_shortcut(_configured_shortcut(settings))
+    except ValueError:
+        return ""
+    return shortcut.text if shortcut else ""
 
 
 class ControlPanel(QWidget):
@@ -1743,7 +1749,7 @@ class Overlay:
         self.panel.set_bg(level, shown=on)
 
     def _shortcut(self):
-        return _shortcut_text(self.engine.settings)
+        return _configured_shortcut(self.engine.settings)
 
     def _toggle_details(self) -> None:
         """处理按键时重新核对前台，丢弃切出游戏前排队的消息。"""
@@ -1754,7 +1760,7 @@ class Overlay:
         target = win.find_game_window() if ingame else win.find_client_window()
         playing = ingame or (snap.get("phase") == "client" and bool(snap.get("champ_select")))
         if (not snap.get("mode_allowed", True) or not playing or not target or not win.client_rect(target) or not win.is_foreground(target)
-                or self._panel_typing() or not self._shortcut()):
+                or self._panel_typing() or not _shortcut_text(self.engine.settings)):
             self.hotkey.sync(self._shortcut(), False)
             return
         self.panel.toggle(manual=True)

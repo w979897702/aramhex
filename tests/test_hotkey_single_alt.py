@@ -1,30 +1,52 @@
+"""旧单键模式迁移后保持关闭，显式组合键仍然可用。"""
+import json
+
 import pytest
 
-from lolhex.ui.hotkey import AltRelease, parse_shortcut
+from lolhex.config import Settings
+from lolhex.ui.hotkey import parse_shortcut
 from test_overlay_on_demand import scene  # noqa: F401
 from test_overlay_hotkey import Backend
 
 
-def test_single_alt_only_on_release():
-    detector = AltRelease()
-    assert not detector.sample(False)
-    assert not detector.sample(True)
-    assert not detector.sample(True)
-    assert detector.sample(False)
-    assert not detector.sample(False)
+@pytest.mark.parametrize("key,marked", [("", False), ("Alt+F10", True), ("Ctrl+Shift+F8", False)])
+def test_old_alt_is_disabled_and_saved_without_losing_key(tmp_path, key, marked):
+    path = tmp_path / "config.json"
+    data = {"overlay_hotkey_mode": "alt", "overlay_hotkey": key, "install_id": "a" * 16,
+            "user_set": ["overlay_hotkey"] if marked else []}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    settings = Settings.load(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["overlay_hotkey_mode"] == "off"
+    settings.prepare_overlay()
+    assert settings.overlay_hotkey_mode == "off"
+    assert Settings.load(path).overlay_hotkey == key
 
 
-@pytest.mark.parametrize("key", ["Tab", "Q", "F4", "Shift"])
-def test_combinations_and_typing_do_not_fire(key):
-    detector = AltRelease()
-    detector.sample(False)
-    detector.sample(True)
-    assert not detector.sample(True, other=bool(key))
-    assert not detector.sample(False)
-    detector.sample(True)
-    assert not detector.sample(True, active=False)
-    assert not detector.sample(False)
-    assert parse_shortcut("Ctrl+Alt+H").modifiers == 3
+@pytest.mark.parametrize("key,marked,mode", [
+    ("", False, "off"), ("", True, "off"), ("Alt+F10", False, "off"), ("Alt+F10", True, "custom"),
+])
+def test_only_marked_legacy_combination_survives(tmp_path, monkeypatch, key, marked, mode):
+    monkeypatch.setenv("ARAMHEX_HOME", str(tmp_path))
+    settings = Settings(overlay_hotkey=key, user_set=["overlay_hotkey"] if marked else [])
+    settings.prepare_overlay()
+    assert settings.overlay_hotkey_mode == Settings.load().overlay_hotkey_mode == mode
+
+
+def test_single_alt_cannot_register_or_activate(scene):
+    with pytest.raises(ValueError):
+        parse_shortcut("Alt")
+    hotkey = scene.ov.hotkey
+    backend = Backend()
+    hotkey.backend = backend
+    hotkey.sync("Alt+F10", True)
+    assert backend.bound.text == "Alt+F10"
+    hotkey.sync("Alt", True)
+    assert hotkey.validate("Alt") and not backend.bound
+    scene.engine.settings.overlay_hotkey_mode = "custom"
+    scene.engine.settings.overlay_hotkey = "Alt"
+    scene.ov._tick()
+    hotkey.activated.emit()
+    assert backend.registrations == ["Alt+F10"] and not scene.p.expanded
 
 
 def test_local_mode_works_without_cloud(scene, monkeypatch):
@@ -36,47 +58,9 @@ def test_local_mode_works_without_cloud(scene, monkeypatch):
     scene.engine.settings.overlay_hotkey = "Alt+F10"
     scene.ov._tick()
     assert backend.bound.text == "Alt+F10"
-    scene.engine.settings.overlay_hotkey_mode = "alt"
-    scene.ov._tick()
-    assert backend.bound is None and scene.ov._shortcut() == "Alt"
-    scene.engine.settings.overlay_hotkey_mode = "off"
-    scene.ov._tick()
-    scene.ov.hotkey.activated.emit()
-    assert not scene.p.expanded
-
-
-def test_long_hold_suppressed(scene):
-    alt = AltRelease()
-    alt.sample(False)
-    alt.sample(True)
-    scene.clock[0] += 1.3
-    assert not alt.sample(False)
-
-
-@pytest.mark.parametrize("stale_game", [False, True])
-def test_alt_switches_client_to_game(scene, monkeypatch, stale_game):
-    from types import SimpleNamespace
-    from lolhex.ui.hotkey import AltMonitor
-    from lolhex.vision import window
-    from test_overlay_on_demand import CLIENT, GAME
-
-    current = [CLIENT]
-    api = SimpleNamespace(GetForegroundWindow=lambda: current[0], GetAsyncKeyState=lambda key: 0)
-    hotkey = scene.ov.hotkey
-    hotkey.monitor = AltMonitor(hotkey, api)
-    scene.engine.settings.overlay_hotkey_mode = "alt"
-    # 离开上一局时旧游戏窗口尚未销毁，客户端已在前台。
-    monkeypatch.setattr(window, "find_game_window", lambda: GAME if stale_game or current[0] == GAME else None)
-    monkeypatch.setattr(window, "is_foreground", lambda hwnd: hwnd == current[0])
-    scene.engine._set(phase="client", champ_select={"mine": "17", "team": [], "bench": []})
-    scene.ov._tick()
-    assert hotkey.monitor.target == scene.p.target_hwnd == CLIENT
-    expanded = scene.p.expanded
-    hotkey.activated.emit()
-    assert scene.p.expanded != expanded
-    current[0] = GAME
-    scene.engine._set(phase="ingame", champ_select=None)
-    scene.ov._tick()
-    assert hotkey.monitor.target == GAME and hotkey.monitor.timer.isActive()
-    hotkey.close()
-    assert not hotkey.monitor.timer.isActive()
+    for mode in ("alt", "off"):
+        scene.engine.settings.overlay_hotkey_mode = mode
+        scene.ov._tick()
+        assert backend.bound is None and scene.ov._shortcut() == ""
+        scene.ov.hotkey.activated.emit()
+        assert not scene.p.expanded

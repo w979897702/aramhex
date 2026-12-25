@@ -405,8 +405,10 @@ class MainWindow(QMainWindow):
         guide.addWidget(QLabel("<b>第一次使用</b>"))
         for step in ("① 游戏画面设为无边框或窗口模式，方便识别海克斯。",
                      "② 选人时查看流派，助手会将配装导入游戏商店。",
-                     "③ 局内单按 Alt 切换浮窗，按 P 在商店选同名方案购买。"):
-            guide.addWidget(QLabel(step))
+                     "③ 鼠标移到屏幕角落，点击浮窗按钮展开或收起详情。按 P 在商店选同名方案购买。"):
+            line = QLabel(step)
+            line.setWordWrap(True)
+            guide.addWidget(line)
         self.example = QPushButton("预览示例 · 提莫")
         self.example.clicked.connect(lambda: self._preview_link("preview:17"))
         actions = QHBoxLayout()
@@ -604,7 +606,7 @@ class MainWindow(QMainWindow):
         theme.mark(self.hotkey_status, muted=True)
         if hotkey_service:
             hotkey_service.status_changed.connect(self.hotkey_status.setText)
-        # 仅在自定义模式展示录入框，默认快捷键也需要显示状态。
+        # 仅在自定义模式展示录入框与注册状态。
         self.hotkey_box = QWidget()
         hotkey_lay = QVBoxLayout(self.hotkey_box)
         hotkey_lay.setContentsMargins(0, 0, 0, 0)
@@ -645,10 +647,9 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_pinned, 2, 1)
         g.addWidget(self.corner_hint, 3, 1)
         self.hotkey_mode = QComboBox()
-        for title, mode in (("单按 Alt", "alt"), ("自定义组合键", "custom"), ("关闭", "off")):
+        for title, mode in (("关闭", "off"), ("自定义组合键", "custom")):
             self.hotkey_mode.addItem(title, mode)
-        self.hotkey_mode.setCurrentIndex(self.hotkey_mode.findData(
-            s.overlay_hotkey_mode if s.overlay_hotkey_mode != "legacy" else "off"))
+        self.hotkey_mode.setCurrentIndex(max(0, self.hotkey_mode.findData(s.overlay_hotkey_mode)))
         self.hotkey_mode.currentIndexChanged.connect(self._mode_changed)
         g.addWidget(label("详情快捷键"), 4, 0)
         g.addWidget(self.hotkey_mode, 4, 1)
@@ -1056,11 +1057,10 @@ class MainWindow(QMainWindow):
         self._write_settings()
 
     def _show_hotkey_row(self) -> None:
-        mode = self.engine.settings.overlay_hotkey_mode
-        on = mode == "custom" or (mode == "legacy" and cloud.feature("overlay_hotkey", False))
+        on = self.engine.settings.overlay_hotkey_mode == "custom"
         self.hotkey_label.setVisible(on)
         self.hotkey_box.setVisible(on)
-        self.hotkey_status.setVisible(on or mode == "alt")
+        self.hotkey_status.setVisible(on)
         self.set_bg.setVisible(cloud.feature("overlay_bg"))
         self.corner_hint.setVisible(not on)
         # 1.3.1「对局中一直显示浮窗按钮」：云控关掉时不显示（也不生效，见 Engine.on_demand）；勾着时说明改成锁帧提醒

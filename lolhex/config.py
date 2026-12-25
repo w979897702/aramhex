@@ -341,8 +341,9 @@ class Settings:
         if self.overlay_hotkey_mode != "legacy":
             return
         self.overlay_hold_manual = True
-        self.overlay_hotkey_mode = ("custom" if self.overlay_hotkey else "off") if (
-            "overlay_hotkey" in self.user_set) else "alt"
+        self.overlay_hotkey_mode = (
+            "custom" if "overlay_hotkey" in self.user_set and self.overlay_hotkey.strip() else "off"
+        )
         if "overlay_bg" not in self.user_set and self.overlay_bg == "standard":
             self.overlay_bg = "dark"
         self.save()
@@ -385,7 +386,8 @@ class Settings:
             s.user_set = []
         # 1.1.6 试用版曾自动绑定 F8。仅撤掉未主动设置的旧默认，保留自定义和禁用值。
         # 放在旧配置的 user_set 推断之前，避免把旧默认误判成玩家自定义。
-        hotkey_migrated = s.overlay_hotkey == "Ctrl+Shift+F8" and "overlay_hotkey" not in s.user_set
+        hotkey_migrated = (s.overlay_hotkey_mode == "legacy" and s.overlay_hotkey == "Ctrl+Shift+F8"
+                           and "overlay_hotkey" not in s.user_set)
         if hotkey_migrated:
             s.overlay_hotkey = DEFAULT_OVERLAY_HOTKEY
         # 1.3.3 默认直连。只迁移原始空串，不能把非法地址规范化后的直连当作旧默认。
@@ -420,8 +422,10 @@ class Settings:
             s.overlay_assist_mode = "manual"
         if s.overlay_assist_mode not in ("smart", "always", "manual"):
             s.overlay_assist_mode = "smart"
-        if s.overlay_hotkey_mode not in ("legacy", "alt", "custom", "off"):
+        # 旧单键模式只关闭开关，保留存过的组合键供玩家重新启用。
+        if s.overlay_hotkey_mode not in ("legacy", "custom", "off"):
             s.overlay_hotkey_mode = "off"
+            hotkey_migrated = True
         if not (isinstance(s.overlay_position, list) and len(s.overlay_position) == 2
                 and all(type(x) in (int, float) and 0 <= x <= 1 for x in s.overlay_position)):
             s.overlay_position = []

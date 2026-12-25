@@ -59,6 +59,7 @@ def test_manual_priority_and_group_change():
 
 
 def test_real_panel_keeps_details_until_timeout(scene):
+    scene.engine.settings.set_by_user("overlay_hotkey", "Ctrl+H")
     scene.engine.settings.prepare_overlay()
     _new_game(scene)
     _offer(scene.engine)
@@ -106,7 +107,7 @@ def test_persist_preferences(tmp_path, monkeypatch):
     monkeypatch.setenv("ARAMHEX_HOME", str(tmp_path))
     s = Settings.load()
     s.prepare_overlay()
-    assert s.overlay_bg == "dark" and s.overlay_hotkey_mode == "alt"
+    assert s.overlay_bg == "dark" and s.overlay_hotkey_mode == "off"
     s.set_by_user("overlay_on_demand", False)
     s.overlay_position = [.2, .4]
     s.save()
@@ -260,7 +261,8 @@ def test_special_link_badges_and_immediate_toggle(scene, monkeypatch):
     from test_playstyles import documents
     engine, panel = scene.engine, scene.p
     monkeypatch.setattr(panel, "give_back_focus", lambda: None)
-    engine.settings.overlay_hotkey_mode = "alt"
+    engine.settings.overlay_hotkey_mode = "custom"
+    engine.settings.overlay_hotkey = "Ctrl+H"
     data = documents()
     styles = parse_hero(data["heroes/teemo.json"], special=data["special-plays/teemo.json"])
     engine.store.playstyles._results["17"] = styles
@@ -269,8 +271,8 @@ def test_special_link_badges_and_immediate_toggle(scene, monkeypatch):
     engine._set(offer={"boxes": [(300, 400, 480, 450)]}, evaluation=ev)
     panel.expanded = False
     panel.toggle()
-    assert "style:0" in panel.info.text() and "Alt 开关" in panel.hero_label.text()
-    assert "Alt 开关" not in panel.info.text()
+    assert "style:0" in panel.info.text() and "Ctrl+H 开关" in panel.hero_label.text()
+    assert "Ctrl+H 开关" not in panel.info.text()
     snap = engine.snapshot()
     lines = scene.ov.badges._badge_layout(snap)[0][3]
     assert any("必备·特殊路线" in line for line in lines)
@@ -345,7 +347,7 @@ def test_safe_mini_and_client_height(scene, monkeypatch):
     p = scene.p
     p.show()
     p.expanded = True
-    p._edge_text = "选卡中 · Alt 收起 <a href='style:0'>特殊玩法</a>"
+    p._edge_text = "选卡中 · Ctrl+H 收起 <a href='style:0'>特殊玩法</a>"
     monkeypatch.setattr(p, "devicePixelRatioF", lambda: 1.5)
     rect = Rect(0, 0, 1024, 576)
     p._band = Rect(100, 95, 820, 450)

@@ -187,7 +187,7 @@ def test_unknown_hero_prompt_remains_until_choice_or_manual_close(scene):
 def _typing_scene(scene, monkeypatch, fg):
     """没认出英雄、三选一出着推荐；前台窗口和换前台按 fg 模拟（详情是 companion：游戏仍按在前台算由 scene.front 决定）。"""
     from lolhex import cloud
-    cfg = {"features": {"overlay_hotkey": True}}  # 1.2.0 起快捷键默认不用，这里看的是打开时的行为
+    cfg = {"features": {}}
     monkeypatch.setattr(cloud, "get", lambda: cloud._merge(cfg))
     monkeypatch.setattr(window, "foreground_window", lambda: fg[0])
     monkeypatch.setattr(window, "set_no_activate", lambda hwnd, on: True)
@@ -234,6 +234,7 @@ def test_hotkey_off_while_typing_in_details(scene, monkeypatch):
     from test_overlay_hotkey import Backend, TEST_HOTKEY
     fg = [GAME]
     cfg = _typing_scene(scene, monkeypatch, fg)
+    scene.engine.settings.overlay_hotkey_mode = "custom"
     scene.engine.settings.overlay_hotkey = TEST_HOTKEY
     backend = Backend()
     scene.ov.hotkey.backend = backend

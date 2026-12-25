@@ -115,5 +115,6 @@ def test_pin_ends_if_no_offer_ever_seen(scene):
 def test_hotkey_field_explains_single_keys_right_away(mw):
     from PySide6.QtGui import QKeySequence
     window = mw[0]
+    window.hotkey_mode.setCurrentIndex(window.hotkey_mode.findData("custom"))
     window.set_hotkey.setKeySequence(QKeySequence("F8"))
     assert "Ctrl 或 Alt" in window.hotkey_status.text()
