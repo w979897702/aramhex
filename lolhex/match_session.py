@@ -31,6 +31,9 @@ class MatchSnapshot:
     confirmed_equip: str | None = None
     suggested_reason: str | None = None
     suggested_detail: str = ""
+    crit_chance: float | None = None
+    enemy_scores: tuple[tuple[int, int] | None, ...] = ()
+    fractional_crit_seen: bool = False
 
     def with_suggestion(self, styles, active, names=None):
         hint = suggest_style(styles, active, self.legendary, self.picked_augments, names)
@@ -111,11 +114,13 @@ class MatchSession:
             if not disabled and prev.live_connected and monotonic() - self._last_live <= 2:
                 # 单次断流仍保留背包和阵亡状态。连续断流、长时间未刷新或关闭开关则立即清理。
                 self.snapshot = replace(prev, live_connected=False, confirmed_equip=None,
-                                        ability_levels=None, ability_haste=None).with_suggestion(styles, active)
+                                        ability_levels=None, ability_haste=None, crit_chance=None,
+                                        enemy_scores=()).with_suggestion(styles, active)
                 return self.snapshot
             self._baseline = None
             self._last_dead = None
             self.snapshot = MatchSnapshot(self.session_id, game_mode=prev.game_mode, picked_augments=prev.picked_augments,
+                                          fractional_crit_seen=prev.fractional_crit_seen,
                                           death_event_seq=prev.death_event_seq,
                                           purchased_after_first_offer=prev.purchased_after_first_offer
                                           ).with_suggestion(styles, active)
@@ -155,10 +160,14 @@ class MatchSession:
         candidate = suggest(styles, active, legendary)
         confirmed = candidate if candidate == self._suggestion else None
         self._suggestion = candidate
+        # 暴击率接近 1 时单位不明，不让该帧自己成为小数口径的证据。
+        fractional = sample.crit_chance is not None and 0 < sample.crit_chance < .999
         self.snapshot = MatchSnapshot(
             self.session_id, owned_items=sample.items, gold=sample.gold, is_dead=sample.is_dead,
             game_time=sample.game_time, level=sample.level, game_mode=sample.game_mode or prev.game_mode,
             ability_levels=sample.ability_levels, ability_haste=sample.ability_haste,
+            crit_chance=sample.crit_chance, enemy_scores=sample.enemy_scores,
+            fractional_crit_seen=prev.fractional_crit_seen or fractional,
             enemies=sample.enemies, picked_augments=prev.picked_augments,
             purchased_after_first_offer=purchased, death_event_seq=deaths,
             legendary=legendary, confirmed_equip=confirmed, first_legendary=self._first_legendary,

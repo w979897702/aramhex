@@ -226,6 +226,9 @@ def synergy_badges(card, show_winrate=True):
         badges.append("已选连携")
     if card.get("flow_synergy") and promoted != "flow":
         badges.append("流派契合")
+    if card.get("alt_flow"):
+        name = card["alt_flow"][1]
+        badges.append("偏" + (name if len(name) <= 6 else name[:5] + "…"))
     if card.get("item_synergy") and promoted != "item":
         badges.append("装备契合")
     if promoted and promoted != "combo":
@@ -402,22 +405,47 @@ def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=Non
     picked = tuple(dict.fromkeys(map(str, picked_augments)))
     build = styles.select(active) if getattr(styles, "builds", ()) else None
     locked_key = active if any(sp.key == active for sp in getattr(styles, "specials", ())) else None
+    regular_builds = () if locked_key else getattr(styles, "builds", ())
     if not locked_key:
         locked = item_rules.picked_special(styles, picked, augment_names)
         locked_key = locked.style_key if locked else None
     flow = item_rules.flow_scores(build)
+    # 其他常规流派只作展示，不计入当前流派的联动分。
+    alternatives = {}
+    for other in regular_builds:
+        if other is build:
+            continue
+        for aid, row in item_rules.flow_scores(other).items():
+            if row.flow_delta >= .025 and (aid not in alternatives or row.flow_delta > alternatives[aid][2]):
+                alternatives[aid] = (other.key, other.name, row.flow_delta)
     base = evaluation.get("base_win")
     if type(base) not in (float, int) or not 0 <= base <= 1:
         base = .5
     rows = evaluation.get("slots", ())
     for card in rows:
+        # 同一展示快照切换流派时，只保留原单卡理由，避免旧装备与流派说明残留。
+        if "_base_reason_count" in card:
+            del card["reasons"][card.pop("_base_reason_count"):]
+        if not show_winrate and card.get("reasons"):
+            card["reasons"] = [reason for reason in card["reasons"] if "%" not in reason]
+        reason_count = len(card.get("reasons", ()))
+        for key in ("alt_flow", "flow_synergy", "item_synergy", "combo_with", "hide_synergy_rate",
+                    "special_matches", "synergy_reason"):
+            card.pop(key, None)
         card.update(synergy_bonus=0., effective_score=card.get("score"), synergy_promoted=False,
                     synergy_kind=None, flow_delta=None, combo_details=None)
         if card.get("augment_id"):
             _decorate_card(card, styles, build, flow, locked_key, picked, owned or (), augment_names,
                            base, show_winrate, metadata)
-        if not show_winrate and card.get("reasons"):
-            card["reasons"] = [reason for reason in card["reasons"] if "%" not in reason]
+            alt = alternatives.get(str(card["augment_id"]))
+            if alt and not card.get("flow_synergy"):
+                card["alt_flow"] = alt
+                reason = f"更偏向「{alt[1]}」"
+                if show_winrate:
+                    reason += f"（该流派相对胜率 {alt[2]:+.1%}）"
+                card.setdefault("reasons", []).append(reason)
+        if len(card.get("reasons", ())) > reason_count:
+            card["_base_reason_count"] = reason_count
     pool = [r for r in rows if _synergy_pool(r)]
     if any(r["synergy_bonus"] for r in pool):
         _rerank(evaluation, pool)

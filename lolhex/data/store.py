@@ -83,6 +83,17 @@ def _spell_cooldowns():
     return heroes
 
 
+def balance_badge(row):
+    """表中省略未调整的属性，输出增加和承伤降低均计为加强。"""
+    if not isinstance(row, dict):
+        return ""
+    dealt, taken = row.get("dmg_dealt", 1), row.get("dmg_taken", 1)
+    if not all(type(value) in (int, float) and 0 < value <= 2 for value in (dealt, taken)):
+        return ""
+    net = round((dealt - taken) * 100, 8)
+    return "大加强" if net >= 10 else "大削" if net <= -10 else ""
+
+
 def balance_text(row):
     if not isinstance(row, dict):
         return ""

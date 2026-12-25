@@ -1643,7 +1643,9 @@ class MainWindow(QMainWindow):
         cs = snap.get("champ_select")
         if cs and (cs.get("bench") or cs.get("cards") or cs.get("notes")):
             from .overlay import champ_select_summary
-            self.cs_label.setText(champ_select_summary(cs, show_win, preview=True).replace("#86caff", "#2558b8").replace("#5fd38d", "#16734f"))
+            summary = champ_select_summary(cs, show_win, preview=True)
+            self.cs_label.setText(summary.replace("#86caff", "#2558b8").replace("#5fd38d", "#16734f")
+                                  .replace("#ff8979", "#b44629"))
             self.cs_label.show()
         else:
             self.cs_label.hide()
@@ -1654,7 +1656,9 @@ class MainWindow(QMainWindow):
                                  snap.get("live_connected", False), snap.get("ability_levels"),
                                  snap.get("ability_haste"), picked_augments=snap.get("picked_augments", ()),
                                  suggested_reason=snap.get("suggested_reason"), suggested_detail=snap.get("suggested_detail"),
-                                 augment_names=snap.get("augment_names"))
+                                 augment_names=snap.get("augment_names"), crit_chance=snap.get("crit_chance"),
+                                 own_stats=snap.get("own_stats", True),
+                                 fractional_crit_seen=snap.get("fractional_crit_seen", False))
         picks = match_notes.augment_links(snap)
         self.augment_record.setText(picks)
         self.augment_record.setVisible(bool(picks))

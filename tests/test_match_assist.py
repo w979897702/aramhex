@@ -84,7 +84,8 @@ def test_summary_linkage_and_sorting():
     assert [row["score"] for row in ev["slots"]] == [0, 1, 2]
     ev = {"slots": [{"augment_id": "1080"}]}
     recommend.decorate_synergies(ev, s, (), (), "AD")
-    assert not recommend.synergy_badges(ev["slots"][0])
+    assert recommend.synergy_badges(ev["slots"][0]) == ["偏" + s.select("AP").name]
+    assert ev["slots"][0]["synergy_bonus"] == 0
 
 
 def test_confirm_and_disconnect():

@@ -1,5 +1,7 @@
 """阵容倾向仅供对照。职业是公开标签，不能代替实际伤害统计。"""
 
+from .data.store import balance_badge, balance_text
+from .item_rules import base_item
 from .panel import sort_summoners
 
 # 有明显治疗或持续回复机制的英雄，避免按战士或辅助标签一概推断。
@@ -116,6 +118,11 @@ def spell_hint(pair, rows, spells):
 
 
 def select_notes(cs, store, styles, show_winrate=True):
+    balance = getattr(store, "aram_balance", {})
+    for field in ("team", "bench", "cards"):
+        for row in cs.get(field, ()):
+            stats = balance.get(row["hero_id"])
+            row.update(balance_tag=balance_badge(stats), balance_text=balance_text(stats))
     summary, fills = check_team([r["hero_id"] for r in cs.get("team", ())], cs.get("bench", ()), store.heroes)
     for row in cs.get("bench", ()):
         if row["hero_id"] in fills:
@@ -134,32 +141,62 @@ def select_notes(cs, store, styles, show_winrate=True):
     return tuple(notes)
 
 
-def counter_hints(enemies, heroes, metadata):
-    """每位英雄每类最多计一次。装备优先，职业兜底，不保存身份或推断技能状态。"""
+def counter_key(hint):
+    """本局忽略按威胁英雄或建议类型生效，击杀、阵亡和人数变化不重新提醒。"""
+    if hint.startswith("重点提防："):
+        return "threat:" + hint.removeprefix("重点提防：").partition("（")[0]
+    for prefix, key in (("敌方偏法伤", "magic"), ("敌方偏物理", "physical"),
+                        ("回复较多", "heal"), ("多坦克或心之钢", "tank")):
+        if hint.startswith(prefix):
+            return key
+    return hint
+
+
+def counter_hints(enemies, heroes, metadata, enemy_scores=()):
+    """每件输出成装每类计一票。双修持平不猜，无输出成装才参考职业。"""
     heal = magic = physical = tank = steel = 0
-    for hid, items in enemies:
-        _, ad, ap = _profile(heroes, hid)
+    threat = None
+    for index, (hid, items) in enumerate(enemies):
+        ap_items = ad_items = 0
         tags = set()
         for iid in items:
-            row = metadata.get(str(iid)) or {}
-            if row.get("category") == "complete_equipment" or (row.get("total") or 0) >= 2000:
-                tags.update(row.get("types") or ())
-        if tags & {"Damage", "SpellDamage"}:
-            ad = "Damage" in tags and "SpellDamage" not in tags
-            ap = "SpellDamage" in tags and "Damage" not in tags
+            row = metadata.get(str(iid)) or metadata.get(str(base_item(iid))) or {}
+            if row.get("category") == "complete_equipment" or (
+                    not row.get("category") and not row.get("into") and (row.get("total") or 0) >= 2000):
+                stats = set(row.get("types") or ())
+                tags.update(stats)
+                ap_items += bool(stats & {"SpellDamage", "MagicPenetration"})
+                ad_items += bool(stats & {"Damage", "CriticalStrike", "ArmorPenetration", "Lethality"})
+        if ap_items or ad_items:
+            ap, ad = ap_items > ad_items, ad_items > ap_items
+        else:
+            _, ad, ap = _profile(heroes, hid)
         physical += ad
         magic += ap
         heal += bool(hid in HEALERS or tags & {"LifeSteal", "SpellVamp"})
         heart = 3084 in items or 223084 in items
         steel += heart
         tank += heart or "tank" in ((heroes.get(hid) or {}).get("roles") or ())
+        score = enemy_scores[index] if enemy_scores and index < len(enemy_scores) else None
+        name = (heroes.get(hid) or {}).get("name")
+        if score and name:
+            kills, deaths = score
+            lead = kills - deaths
+            if kills >= 6 and lead >= 4 and (not threat or (lead, kills) > threat[:2]):
+                threat = lead, kills, deaths, name, ap, ad
     notes = []
+    if threat:
+        _, kills, deaths, name, ap, ad = threat
+        kind = "法伤" if ap else "物理" if ad else "类型未定"
+        defense = " · 魔抗" if ap else " · 护甲" if ad else ""
+        notes.append(f"重点提防：{name}（{kills}/{deaths} · {kind}）{defense}")
+    ratio = f"（{magic} AP / {physical} AD）"
+    if magic >= 3:
+        notes.append(f"敌方偏法伤{ratio} · 魔抗")
+    if physical >= 3:
+        notes.append(f"敌方偏物理{ratio} · 护甲")
     if heal >= 2:
         notes.append("回复较多 · 重伤")
-    if magic >= 3:
-        notes.append("偏魔法 · 魔抗")
-    if physical >= 3:
-        notes.append("偏物理 · 护甲")
     if steel >= 2 or tank >= 3:
         notes.append("多坦克或心之钢 · 切坦、对应穿透")
     return tuple(notes)

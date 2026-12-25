@@ -25,6 +25,8 @@ class LiveSnapshot:
     result: str = "unknown"
     ability_levels: Mapping[str, int] | None = None
     ability_haste: float | None = None
+    crit_chance: float | None = None
+    enemy_scores: tuple[tuple[int, int] | None, ...] = ()
 
 
 def _result(events):
@@ -38,12 +40,13 @@ def _result(events):
 
 
 def _enemies(players, mine):
-    """只保留对方英雄标识和装备编号。阵营不明时不猜测。"""
+    """击杀、阵亡与英雄逐行对齐，缺失行保留空位，不读取对手身份。"""
     team = mine.get("team")
     if team not in ("ORDER", "CHAOS"):
-        return ()
+        return (), ()
     other = "CHAOS" if team == "ORDER" else "ORDER"
     result = []
+    scores = []
     for row in players:
         if not isinstance(row, dict) or row.get("team") != other:
             continue
@@ -54,9 +57,12 @@ def _enemies(players, mine):
         ids = tuple(item["itemID"] for item in (items[:32] if isinstance(items, list) else ())
                     if isinstance(item, dict) and type(item.get("itemID")) is int and 0 < item["itemID"] < 10**7)
         result.append((name, ids))
+        score = row.get("scores")
+        pair = (score.get("kills"), score.get("deaths")) if isinstance(score, dict) else None
+        scores.append(pair if pair and all(type(n) is int and 0 <= n < 10000 for n in pair) else None)
         if len(result) == 5:
             break
-    return tuple(result)
+    return tuple(result), tuple(scores)
 
 
 @cache
@@ -136,7 +142,10 @@ def _abilities(active):
                 levels[key] = value
     stats = active.get("championStats")
     haste = stats.get("abilityHaste") if isinstance(stats, dict) else None
-    return MappingProxyType(levels) if levels else None, haste if _finite(haste) else None
+    # 保留接口原值，待本局观测、背包和已选海克斯提供暴击率单位的佐证。
+    crit = stats.get("critChance") if isinstance(stats, dict) else None
+    return (MappingProxyType(levels) if levels else None, haste if _finite(haste) else None,
+            crit if _finite(crit) else None)
 
 
 def parse_live(data) -> LiveSnapshot | None:
@@ -173,9 +182,10 @@ def parse_live(data) -> LiveSnapshot | None:
         if type(iid) is not int or type(slot) is not int or not 0 <= slot < 32 or not 0 < iid < 10**7:
             return None
         slots.append((slot, iid))
+    enemies, scores = _enemies(players, mine)
     return LiveSnapshot(champ[:120], float(at), float(gold) if gold is not None else None, level, dead,
                         tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32],
-                        _enemies(players, mine), _result(data.get("events")), *_abilities(active))
+                        enemies, _result(data.get("events")), *_abilities(active), enemy_scores=scores)
 
 
 class LiveClientPoller:

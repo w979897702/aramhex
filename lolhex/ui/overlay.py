@@ -542,6 +542,13 @@ def win_color(win) -> QColor:
 
 def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> str:
     """浮窗/主界面用的一行汇总：待选栏按胜率排序，和自己当前英雄比较。"""
+    def tag(row):
+        badge = row.get("balance_tag")
+        if not badge:
+            return ""
+        color = "#5fd38d" if badge == "大加强" else "#ff8979"
+        return f"<b style='color:{color}'>[{escape(badge)}]</b>"
+
     mine = next((t for t in cs.get("team") or [] if t["hero_id"] == cs.get("mine")), None)
     my_win = (mine or {}).get("win")
     bench = sorted(cs.get("bench") or [], key=lambda b: -(b.get("win") or 0))
@@ -554,20 +561,21 @@ def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> s
             txt = f"<b style='color:#5fd38d'>{txt} ↑{(b['win'] - my_win) * 100:.1f}</b>"
         if b.get("fills_gap"):
             txt = "补位·" + txt
+        txt += tag(b)
         if preview and str(b["hero_id"]).isdigit():
             txt = f"<a href='preview:{b['hero_id']}' style='color:#86caff'>{txt}</a>"
         items.append(txt)
     if cs.get("cards"):
         cards = sorted(cs["cards"], key=lambda c: -(c.get("win") or 0))
         return "开局选英雄：" + "、".join(
-            f"{c.get('name') or c['hero_id']} {c.get('grade') or ''}{' ' + _pct(c.get('win')) if show_win else ''}"
+            f"{c.get('name') or c['hero_id']} {c.get('grade') or ''}{' ' + _pct(c.get('win')) if show_win else ''}{tag(c)}"
             for c in cards)
     head = "待选栏"
     if mine:
-        head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}）"
+        head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}{tag(mine)}）"
     notes = [escape(note) for note in cs.get("notes", ())]
     if items or not notes:
-        notes.append(f"{head}：" + "、".join(items))
+        notes.append(head + ("：" + "、".join(items) if items else ""))
     return "<br>".join(notes)
 
 
@@ -1602,7 +1610,9 @@ class ControlPanel(QWidget):
                                  snap.get("live_connected", False), snap.get("ability_levels"),
                                  snap.get("ability_haste"), picked_augments=snap.get("picked_augments", ()),
                                  suggested_reason=snap.get("suggested_reason"), suggested_detail=snap.get("suggested_detail"),
-                                 augment_names=snap.get("augment_names"))
+                                 augment_names=snap.get("augment_names"), crit_chance=snap.get("crit_chance"),
+                                 own_stats=snap.get("own_stats", True),
+                                 fractional_crit_seen=snap.get("fractional_crit_seen", False))
         self.info.setToolTip("<p>" + "<br>".join(descriptions) + "</p>" if descriptions else "")
         parts.extend(descriptions)
         counters = match_notes.counter_text(snap, compact=True)

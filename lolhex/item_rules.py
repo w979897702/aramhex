@@ -2,9 +2,12 @@
 from dataclasses import dataclass
 from math import fsum
 
+from .archmage import HASTE_CAP
+
 BOOTS = {1001, 3005, 3006, 3008, 3009, 3020, 3047, 3111, 3117, 3158}
+SPELLBLADE = {3078, 3100, 3508, 6662}  # 可购买多件，但咒刃被动不叠加
 ITEM_CONFLICTS = ({3036, 3033, 6694}, {3156, 3053, 6673}, {3074, 3748, 6698, 226668},
-                  {3078, 3100, 3508, 6662}, {3135, 3137, 3302}, {3003, 3004, 3119})
+                  SPELLBLADE, {3135, 3137, 3302}, {3003, 3004, 3119})
 ITEM_PREREQS = dict.fromkeys((3003, 3040, 3004, 3042, 3119, 3121), 3070)
 # 狂妄在召唤师峡谷和大乱斗的编号不同，统一以本地大乱斗资料的编号匹配。
 HUBRIS_RIFT, HUBRIS_ARAM = 6697, 126697
@@ -24,7 +27,7 @@ AUGMENT_ITEMS = {
     "1340": {3222, 223222, 323222},  # 米凯尔的祝福
     "1379": {4011, 124011, 664011},  # 花晓之剑
     "1411": {3075, 223075, 323075, 773075},  # 荆棘之甲
-    "1996": {3057, 773057, 3078, 3100, 3508, 6662},  # 耀光及带咒刃的成装
+    "1996": {3057, 773057, *SPELLBLADE},  # 耀光及带咒刃的成装
     "2140": {3074, 223074, 773074},  # 贪欲九头蛇
     "2143": {6610, 226610},  # 焚天
     "2157": {6333, 226333},  # 死亡之舞
@@ -37,6 +40,44 @@ AUGMENT_ITEMS = {
 
 def base_item(iid):
     return BASE_ITEMS.get(iid, iid)
+
+
+def conflicting_owned(item_id, owned, metadata=None):
+    """同一装备的升级形态视为已购，不标互斥。"""
+    target = base_item(item_id)
+    have = {base_item(i): i for i in owned or ()}
+    if target in have:
+        return None
+    for group in ITEM_CONFLICTS:
+        if target not in group:
+            continue
+        for base, actual in have.items():
+            if base in group:
+                if metadata is None:
+                    from .data.playstyles import item_metadata
+                    metadata = item_metadata()
+                return ((metadata.get(str(actual)) or {}).get("name")
+                        or (metadata.get(str(base)) or {}).get("name") or str(actual))
+    return None
+
+
+def stat_warnings(crit_chance, ability_haste, owned=(), metadata=None, picked_augments=(), fractional_crit_seen=False):
+    """兼容百分数与小数。单独的 1 也可能只表示 1% 暴击，必须有其他佐证。"""
+    warnings = []
+    valid = type(crit_chance) in (int, float) and 0 <= crit_chance < 10**9
+    full = valid and crit_chance >= 99.9
+    if valid and .999 <= crit_chance <= 1.001:
+        full = fractional_crit_seen or bool(picked_augments)
+        if not full and owned:
+            if metadata is None:
+                from .data.playstyles import item_metadata
+                metadata = item_metadata()
+            full = any("CriticalStrike" in ((metadata.get(str(i)) or {}).get("types") or ()) for i in owned)
+    if full:
+        warnings.append("暴击率已满 100%，后续无需再补暴击装")
+    if type(ability_haste) in (int, float) and HASTE_CAP <= ability_haste < 10**9:
+        warnings.append(f"技能急速已达 {HASTE_CAP} 上限，继续堆急速无额外冷却收益")
+    return tuple(warnings)
 
 
 def owned_augment_item_name(aid, matched, metadata=None):

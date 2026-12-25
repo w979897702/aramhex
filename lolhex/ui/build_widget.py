@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushBu
 
 from .. import archmage
 from ..data.playstyles import ItemEntry, SpecialPlay, item_metadata
-from ..item_rules import augment_bonus_items, early_items, base_item
+from ..item_rules import SPELLBLADE, augment_bonus_items, base_item, conflicting_owned, early_items, stat_warnings
 
 
 def tooltip(entry):
@@ -97,6 +97,10 @@ class BuildWidget(QWidget):
         self.summary.setStyleSheet("color:" + ("#e7c35a" if compact else "#9a6b00") + ";font-size:12px")
         self.summary.hide()
         outer.addWidget(self.summary)
+        self.stat_notice = _label("")
+        self.stat_notice.setStyleSheet("color:" + ("#ffd58a" if compact else "#895100") + ";font-size:12px")
+        self.stat_notice.hide()
+        outer.addWidget(self.stat_notice)
         self.suggestion = QPushButton()
         self.suggestion.setFocusPolicy(Qt.NoFocus)
         self.suggestion.clicked.connect(self._accept)
@@ -208,17 +212,22 @@ class BuildWidget(QWidget):
         if self.engine.set_playstyle(key, self._styles.hero_id):
             self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected,
                         self._ability_levels, self._ability_haste, self._picked_augments,
-                        self._suggested_reason, self._suggested_detail, self._augment_names)
+                        self._suggested_reason, self._suggested_detail, self._augment_names,
+                        self._crit_chance, self._own_stats, self._fractional_crit_seen)
             self.style_changed.emit(key)
 
     def render(self, styles, active_style_key=None, owned_items=(), suggested_style=None, show_win=True,
                live_connected=False, ability_levels=None, ability_haste=None, picked_augments=(),
-               suggested_reason=None, suggested_detail="", augment_names=None):
+               suggested_reason=None, suggested_detail="", augment_names=None, crit_chance=None, own_stats=True,
+               fractional_crit_seen=False):
         self._suggested_key, self._connected = suggested_style, live_connected
         self._suggested_reason, self._suggested_detail = suggested_reason, suggested_detail
         self._augment_names = augment_names
-        self._ability_levels = ability_levels if live_connected else None
-        self._ability_haste = ability_haste if live_connected else None
+        self._own_stats = live_connected and own_stats
+        self._ability_levels = ability_levels if self._own_stats else None
+        self._ability_haste = ability_haste if self._own_stats else None
+        self._crit_chance = crit_chance if self._own_stats else None
+        self._fractional_crit_seen = self._own_stats and fractional_crit_seen
         self._picked_augments = tuple(str(aid) for aid in picked_augments or ())
         if not styles or not styles.builds:
             self.hide()
@@ -289,8 +298,15 @@ class BuildWidget(QWidget):
             short = self.suggestion.fontMetrics().elidedText(title, Qt.ElideRight, 235 if self.compact else 430)
             self.suggestion.setText(short.replace("&", "&&"))
         icons = self.engine.icons
+        metadata = item_metadata(self.engine.store) if self._own_stats or self._picked_augments else {}
+        notice = "\n".join(stat_warnings(self._crit_chance, self._ability_haste, owned, metadata,
+                                         self._picked_augments, self._fractional_crit_seen))
+        notice_changed = notice != self.stat_notice.text()
+        if notice_changed:
+            self.stat_notice.setText(notice)
+            self.stat_notice.setVisible(bool(notice))
         early = early_items(build, owned) if live_connected else ()
-        bonus = (augment_bonus_items(self._picked_augments, owned, build, item_metadata(self.engine.store),
+        bonus = (augment_bonus_items(self._picked_augments, owned, build, metadata,
                                      augment_names) if self._picked_augments else ())
         early = tuple(i for i in early if all(base_item(i) != base_item(b.id) for b in bonus))
         if self._key != (styles, build.key, early, bonus):
@@ -314,23 +330,42 @@ class BuildWidget(QWidget):
             self._pixmaps.clear()
             self._icon_version = version
         refresh = self._version != version
-        if refresh or self._owned != owned:
+        if refresh or self._owned != owned or getattr(self, "_show_conflicts", False) != self._own_stats:
             self._owned = owned
+            self._show_conflicts = self._own_stats
             have_ids = {base_item(i) for i in owned}
             for label, entry, kind in self._icons:
                 if refresh:
                     self._paint_icon(icons, label, entry, kind)
                 have = kind == "item" and base_item(entry.id) in have_ids
-                if getattr(label, "_owned", None) == have:
+                conflict = (conflicting_owned(entry.id, owned, metadata)
+                            if self._own_stats and kind == "item" and not have else None)
+                if getattr(label, "_owned", None) == have and getattr(label, "_conflict", None) == conflict:
                     continue
                 label._owned = have
-                label.mark.setVisible(have)
+                label._conflict = conflict
+                if conflict:
+                    spellblade = base_item(entry.id) in SPELLBLADE
+                    label.mark.setText("不叠加" if spellblade else "互斥")
+                    label.mark.setAlignment(Qt.AlignBottom | Qt.AlignHCenter)
+                    label.mark.setStyleSheet("background:rgba(34,38,45,185);color:#ffe2ce;"
+                                             "font:bold 10px;border:none;padding-bottom:2px")
+                elif have:
+                    label.mark.setText("✓")
+                    label.mark.setAlignment(Qt.AlignCenter)
+                    label.mark.setStyleSheet("background:rgba(8,27,32,125);color:#82ffad;font:bold 21px;border:none")
+                label.mark.setVisible(have or bool(conflict))
                 tip = tooltip(entry) + ("<br>✓ 已拥有" if have else "")
+                if conflict:
+                    suffix = "咒刃被动不叠加" if spellblade else "互斥（无法同时购买）"
+                    tip += f"<br>与已购「{escape(conflict)}」{suffix}"
                 label.setToolTip(f'<table width="240"><tr><td>{tip}</td></tr></table>' if self.compact else tip)
             self._version = version  # 绘制途中如有后台下载完成，下一帧仍会补图。
 
-        if not self.compact:
+        if not self.compact or notice_changed:
             self._sync_size()
+        if notice_changed and self.compact:
+            self.layout_changed.emit()
 
     def _paint_icon(self, icons, label, entry, kind):
         path = None
@@ -394,8 +429,6 @@ class BuildWidget(QWidget):
                 label.setAccessibleName(entry.name)
                 label.mark = QLabel("✓", label)
                 label.mark.setGeometry(0, 0, size, size)
-                label.mark.setAlignment(Qt.AlignCenter)
-                label.mark.setStyleSheet("background:rgba(8,27,32,125);color:#82ffad;font:bold 21px;border:none")
                 label.mark.setAttribute(Qt.WA_TransparentForMouseEvents)
                 self._icons.append((label, entry, kind))
                 line.addWidget(label)

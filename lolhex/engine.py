@@ -462,12 +462,16 @@ class Engine(ItemSetSync):
                 s["selected_style"] = active.key
                 s["skill_order"] = getattr(active, "skill_order", "")
             match = s.get("match")
-            s.update(ability_levels=None, ability_haste=None)
+            s.update(ability_levels=None, ability_haste=None, crit_chance=None, fractional_crit_seen=False,
+                     enemy_scores=(), own_stats=False)
             if match:
                 if (match.live_connected and s["phase"] == "ingame" and s["mode_allowed"]
                         and s.get("live_hero_id") and s["live_hero_id"] == s.get("hero_id")):
                     s["ability_levels"] = dict(match.ability_levels) if match.ability_levels else None
                     s["ability_haste"] = match.ability_haste
+                    s["crit_chance"] = match.crit_chance
+                    s["fractional_crit_seen"] = match.fractional_crit_seen
+                    s["own_stats"] = True
                 s.update(owned_items=match.owned_items, live_connected=match.live_connected,
                          lcu_connected=match.lcu_connected,
                          purchased_after_first=match.purchased_after_first_offer,
@@ -524,8 +528,10 @@ class Engine(ItemSetSync):
         if match and s.get("phase") == "ingame" and s["mode_allowed"]:
             if match.live_connected and match.enemies:
                 enemies = [(self.store.resolve_hero(name), items) for name, items in match.enemies]
-                hints = comp.counter_hints(enemies, self.store.heroes, item_metadata(self.store))
-                s["counter_hints"] = tuple(x for x in hints if x not in s.get("dismissed_counters", ()))
+                s["enemy_scores"] = match.enemy_scores
+                hints = comp.counter_hints(enemies, self.store.heroes, item_metadata(self.store), match.enemy_scores)
+                dismissed = s.get("dismissed_counters", ())
+                s["counter_hints"] = tuple(x for x in hints if comp.counter_key(x) not in dismissed)
         if s.get("evaluation"):
             s["evaluation"] = copy.deepcopy(s["evaluation"])
             for row in s["evaluation"].get("slots", ()):
@@ -575,7 +581,9 @@ class Engine(ItemSetSync):
     def dismiss_counters(self, session_id, hints):
         with self._lock:
             if self._match.session_id == session_id:
-                self.state["dismissed_counters"] = tuple(set(self.state.get("dismissed_counters", ())) | set(hints))
+                dismissed = set(self.state.get("dismissed_counters", ()))
+                dismissed.update(comp.counter_key(hint) for hint in hints)
+                self.state["dismissed_counters"] = tuple(sorted(dismissed))
 
     def on_demand(self) -> bool:
         """对局中按需显示浮窗按钮。玩家在设置页选了「一直显示」（1.3.1）就不按需；

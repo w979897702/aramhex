@@ -29,7 +29,7 @@ def counter_text(snap, compact=False):
         return ""
     sid = snap["match"].session_id
     color = "#8fd5ff" if compact else "#2558b8"
-    return ("敌方倾向参考　" + "、".join(hints) +
+    return ("敌方倾向参考　" + "、".join(map(escape, hints)) +
             f"　<a style='color:{color}' href='dismiss:{sid}'>忽略</a>")
 
 
