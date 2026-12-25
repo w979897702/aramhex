@@ -100,7 +100,8 @@ def test_session_assist_and_description(scene, monkeypatch):
     p.expanded = True
     p._refresh_body(snap)
     assert "承伤-10%" in p.hero_label.text() and not p.assist_once.isHidden()
-    assert e.store.augments["1152"]["desc"] in p.info.text()
+    assert e.store.augments["1152"]["desc"] in p.info.toolTip()
+    assert e.store.augments["1152"]["desc"] not in p.info.text()
     p.assist_once.click()
     assert p._assist_session == snap["match"].session_id and not p.visibility.quiet
     p.update_from(dict(snap, match=replace(snap["match"], session_id="new")))
@@ -115,7 +116,7 @@ def test_history_private_end_and_mode(engine, result, monkeypatch):
     data["allPlayers"][1]["team"] = "ORDER"
     data["events"] = {"Events": [{"EventName": "GameEnd", "Result": result}]}
     sample = parse_live(data)
-    assert sample.result == result
+    assert sample.result == result and sample.game_ended
     for mode in ("CLASSIC", "", "KIWI"):
         engine._set(phase="ingame", target_mode=None)
         epoch = engine._poll_context("ingame")
@@ -125,6 +126,7 @@ def test_history_private_end_and_mode(engine, result, monkeypatch):
             engine._publish_live(epoch, replace(sample, game_mode=mode))
         engine._publish_live(epoch, None)
         engine._set(phase="client")
+        assert engine._suspended is None
         if mode != "KIWI":
             assert not engine.history.path.exists()
     rows = engine.history.read()
@@ -152,6 +154,7 @@ def test_history_bounds_atomic_clear(tmp_path, monkeypatch):
 
 
 def test_reference_filters_and_tabs(mw, monkeypatch):
+    from PySide6.QtCore import Qt
     e = mw.engine
     monkeypatch.setattr(e, "_prefetch_hero", lambda *_: None)
     page = mw.reference
@@ -166,6 +169,10 @@ def test_reference_filters_and_tabs(mw, monkeypatch):
     mw.tabs.setCurrentWidget(page)
     assert len(e.store.aram_balance) >= 134
     assert page.table.rowCount() == len(e.store.heroes)
+    for col in (0, 3, 4):
+        page.table.sortItems(col, Qt.AscendingOrder)
+        values = [page.table.item(i, col).data(Qt.UserRole + 1) for i in range(page.table.rowCount())]
+        assert values == sorted(values)
     page.filter.setCurrentIndex(page.filter.findData("mage"))
     page.search.setText("安妮")
     assert page.table.rowCount() == 1
@@ -177,16 +184,24 @@ def test_reference_filters_and_tabs(mw, monkeypatch):
     assert page.caption.text().endswith("点击英雄查看出装与加点")
     page.kind.setCurrentIndex(1)
     assert page.table.rowCount() == len(e.store.augments) >= 320
+    page.table.sortItems(2, Qt.DescendingOrder)
+    rates = [page.table.item(i, 2).data(Qt.UserRole + 1) for i in range(page.table.rowCount())]
+    assert rates == sorted(rates, reverse=True)
     page.filter.setCurrentIndex(page.filter.findData("prismatic"))
     page.search.setText("适应之力")
     assert page.table.rowCount() > 0
     assert "适应之力" in page.detail.toPlainText()
     assert all(e.store.augments[r[0]]["rarity"] == "prismatic" for r in augment_rows(e.store, "适应之力", "prismatic"))
     assert not page.table.horizontalScrollBar().maximum()
-    e.history.append("17", "法术", ["3170"], [3084], 69, "Win")
+    e.history.append("17", "法术", ["3170"], [3040, 3042, 3121], 69, "Win")
     mw.tabs.setCurrentWidget(mw.history_page)
     settle()
     assert "强化 Q" in mw.history_page.detail.text() and "100.0%" in mw.history_page.summary.text()
+    assert all(name in mw.history_page.detail.text() for name in ("炽天使", "魔切", "末日寒冬"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
+    mw.history_page.clear_button.click()
+    assert e.history.read()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
     mw.history_page.clear_button.click()
     assert not e.history.read() and not mw.history_page.table.rowCount()
 

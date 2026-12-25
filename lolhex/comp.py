@@ -17,17 +17,17 @@ SHARD_PRIORITIES = {
     "辅助": ("治疗护盾", "急速", "法强"),
 }
 _SHARD_NAMES = {
-    "法强": ("法术强度", "法强", "魔法攻擊", "abilitypower"),
-    "急速": ("技能急速", "技能加速", "急速", "abilityhaste"),
-    "法穿": ("法术穿透", "魔法穿透", "法穿", "magicpenetration"),
-    "攻击力": ("攻击力", "物理攻擊", "攻擊", "attackdamage"),
-    "生命": ("生命值", "生命", "生命值与体型", "生命和體型", "health", "healthandsize"),
-    "攻速": ("攻击速度", "攻速", "attackspeed"),
-    "暴击": ("暴击", "暴击伤害", "暴擊", "暴擊傷害", "critical", "criticaldamage", "criticalstrike"),
-    "双抗": ("护甲", "魔法抗性", "魔抗", "物理防禦", "魔法防禦", "armor", "magicresist", "magicresistance"),
-    "韧性": ("韧性", "韌性", "tenacity"),
-    "穿甲": ("穿甲", "物理致命", "lethality"),
-    "治疗护盾": ("治疗与护盾强度", "治療與護盾量", "heal&shieldpower"),
+    "法强": ("法术强度", "法强", "魔法攻擊", "魔法攻击", "魔力", "abilitypower"),
+    "急速": ("技能急速", "技能加速", "急速", "スキルヘイスト", "abilityhaste"),
+    "法穿": ("法术穿透", "魔法穿透", "法穿", "魔法防御貫通", "magicpenetration"),
+    "攻击力": ("攻击力", "物理攻擊", "物理攻击", "攻擊", "攻撃力", "attackdamage"),
+    "生命": ("生命值", "生命", "生命值与体型", "生命和體型", "生命值和体型", "体力", "体力とサイズ", "health", "healthandsize"),
+    "攻速": ("攻击速度", "攻速", "攻撃速度", "attackspeed"),
+    "暴击": ("暴击", "暴击伤害", "暴擊", "暴擊傷害", "クリティカル", "クリティカルダメージ", "critical", "criticaldamage", "criticalstrike"),
+    "双抗": ("护甲", "魔法抗性", "魔抗", "物理防禦", "魔法防禦", "物理防御", "魔法防御", "armor", "magicresist", "magicresistance"),
+    "韧性": ("韧性", "韌性", "行動妨害耐性", "tenacity"),
+    "穿甲": ("穿甲", "物理致命", "脅威", "lethality"),
+    "治疗护盾": ("治疗与护盾强度", "治療與護盾量", "治疗和护盾强度", "体力回復&シールド効果", "heal&shieldpower"),
 }
 
 
@@ -62,7 +62,11 @@ def shard_hints(texts, build, roles, metadata):
     preferred = SHARD_PRIORITIES.get(profile, ())
     hints = []
     for text in texts:
-        name = "".join(text.lower().split()).removesuffix("碎片").removesuffix("shard")
+        name = "".join(text.lower().split()).replace("＆", "&")
+        for suffix in ("碎片", "のかけら", "かけら", "shards", "shard"):
+            if name.endswith(suffix):
+                name = name.removesuffix(suffix)
+                break
         hints.append(next((f"{profile}优先 · {stat}" for stat in preferred if name in _SHARD_NAMES[stat]), ""))
     return tuple(hints)
 

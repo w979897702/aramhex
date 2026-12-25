@@ -58,17 +58,29 @@ def get_json(url: str, **kw):
     return json.loads(r.content.decode("utf-8-sig"))
 
 
-def fetch(url: str, *, timeout: float = 30, headers: dict | None = None, on_bytes=None, request=None) -> bytes:
+def fetch(url: str, *, timeout: float = 30, headers: dict | None = None, on_bytes=None, request=None,
+          retries: int = 0) -> bytes:
     """边下边报进度的下载（更新文件、统计数据用）：每收到一块就调 on_bytes(这一块的字节数)。"""
     get_response = requests.get if request is None else request
-    with get_response(url, headers=headers, timeout=timeout, stream=True) as r:
-        r.raise_for_status()
-        chunks = []
-        for chunk in r.iter_content(64 * 1024):
-            chunks.append(chunk)
-            if on_bytes:
-                on_bytes(len(chunk))
-        return b"".join(chunks)
+    reported = 0
+    for attempt in range(retries + 1):
+        try:
+            with get_response(url, headers=headers, timeout=timeout, stream=True) as r:
+                r.raise_for_status()
+                chunks = []
+                received = 0
+                for chunk in r.iter_content(64 * 1024):
+                    chunks.append(chunk)
+                    received += len(chunk)
+                    # 重试时不重复累计已经上报过的字节。
+                    if on_bytes and received > reported:
+                        on_bytes(received - reported)
+                        reported = received
+                return b"".join(chunks)
+        except requests.RequestException as exc:
+            if attempt == retries or (exc.response is not None and 400 <= exc.response.status_code < 500):
+                raise
+            time.sleep(0.2)
 
 
 def head_ok(url: str, timeout: float = 10) -> bool:

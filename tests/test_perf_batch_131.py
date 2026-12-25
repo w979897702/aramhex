@@ -78,7 +78,7 @@ def make_det(ocr, tmp_path):
 
 
 def test_full_scan_narrows_rows_and_keeps_detection_scale(tmp_path, monkeypatch):
-    from lolhex.vision.detector import BAND, DET_SHORT_SIDE, NARROW_Y
+    from lolhex.vision.detector import BAND, DET_SHORT_SIDE, NARROW_Y, _band
     features(monkeypatch, title_priority=False)
     ocr = RecordingOCR()
     det = make_det(ocr, tmp_path)
@@ -91,7 +91,8 @@ def test_full_scan_narrows_rows_and_keeps_detection_scale(tmp_path, monkeypatch)
 
     features(monkeypatch, title_priority=False, full_scan_narrow=False)
     det.scan_full(np.zeros((720, 1280, 3), np.uint8))
-    assert ocr.calls[-1] == ((old_h, int(BAND[2] * 1280) - int(BAND[0] * 1280)), None)
+    left, _, right, _ = _band(1280, 720)
+    assert ocr.calls[-1] == ((old_h, right - left), None)
 
 
 def test_full_scan_narrow_widens_to_cover_local_calibration(tmp_path, monkeypatch):
@@ -106,7 +107,7 @@ def test_full_scan_narrow_widens_to_cover_local_calibration(tmp_path, monkeypatc
 
 def test_full_scan_keeps_old_band_for_ocr_without_upscale_control(tmp_path, monkeypatch):
     """收窄只在能控制放大倍数时做：不然窄条短边更短，检测前放大得更多，反而更慢。"""
-    from lolhex.vision.detector import BAND
+    from lolhex.vision.detector import _band
     features(monkeypatch, title_priority=False)
     shapes = []
     ocr = SimpleNamespace(detect=lambda image: shapes.append(image.shape[:2]) or [],
@@ -114,7 +115,8 @@ def test_full_scan_keeps_old_band_for_ocr_without_upscale_control(tmp_path, monk
     det = make_det(ocr, tmp_path)
     det.calibration = None
     det.scan_full(np.zeros((1080, 1920, 3), np.uint8))
-    assert shapes == [(int(BAND[3] * 1080) - int(BAND[1] * 1080), int(BAND[2] * 1920) - int(BAND[0] * 1920))]
+    left, top, right, bottom = _band(1920, 1080)
+    assert shapes == [(bottom - top, right - left)]
 
 
 @needs_font

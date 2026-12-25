@@ -84,11 +84,12 @@ class IconCache:
         if local or not icon or not _ICON.fullmatch(icon):
             return local
         path = self.folder / "ext" / f"{kind}-{Path(icon).stem}.png"
-        if path.is_file():
+        exists = path.is_file()
+        if exists and time.time() - path.stat().st_mtime < MAX_AGE_S:
             return path.as_posix()
         if self.external_enabled:
             self._fetch(path, icon)
-        return None
+        return path.as_posix() if exists else None
 
     def close(self):
         with self._lock:

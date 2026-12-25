@@ -528,6 +528,13 @@ GRADE_COLOR = {"S": QColor(240, 200, 90), "A": QColor(95, 211, 141), "B": QColor
                "C": QColor(200, 204, 214), "D": QColor(255, 122, 107)}
 
 
+def bench_grade(slot):
+    grade = slot.get("grade") or ""
+    if slot.get("fills_gap"):
+        return ("补·" + grade) if grade else "补"
+    return grade
+
+
 def win_color(win) -> QColor:
     if win is None:
         return QColor(150, 150, 150)
@@ -642,7 +649,7 @@ class ChampSelectLayer(_Layer):
                 if kind == "bench":
                     color = QColor(95, 211, 141) if s in better else QColor(215, 218, 226)
                     if s.get("fills_gap"):
-                        grade, color = "补", QColor("#ffdc87")
+                        grade, color = bench_grade(s), QColor("#ffdc87")
                     r = QRect(int(x0 - 4), int(y1 + 2), int(pw + 8), int(px * 1.45))
                 elif kind == "cards":  # 卡片正下方
                     color = win_color(rate)
@@ -684,7 +691,7 @@ class ChampSelectLayer(_Layer):
                 x = line.x() + (line.width() - tw) / 2
                 p.setFont(big)
                 if grade:
-                    p.setPen(GRADE_COLOR.get(grade, QColor(200, 200, 200)))
+                    p.setPen(GRADE_COLOR.get(grade.removeprefix("补·"), color))
                     p.drawText(QRect(int(x), line.y(), fm_w.horizontalAdvance(grade) + 2, line.height()),
                                Qt.AlignVCenter | Qt.AlignLeft, grade)
                     x += fm_w.horizontalAdvance(grade) + gap
@@ -849,24 +856,22 @@ class ControlPanel(QWidget):
         bl.addLayout(self.cands)
         bl.addLayout(search_row)
         bl.addWidget(self.search_feedback)
-        self.build_widget = BuildWidget(engine, compact=True)
+        self.build_widget = BuildWidget(engine, compact=True, embedded=True)
         self.build_widget.layout_changed.connect(self._place_body)
         self.build_widget.style_changed.connect(self._place_body)
         self.build_widget.style_changed.connect(self.give_back_focus)
-        bl.addWidget(self.build_widget, 1)
-        self.info_scroll = QScrollArea()
-        self.info_scroll.setFrameShape(QScrollArea.NoFrame)
-        self.info_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.info_scroll.setWidgetResizable(True)
-        self.info_scroll.setWidget(self.info)
+        # 标题和底部操作栏固定，中间只保留一个滚动条。
+        self.middle = QWidget()
+        self.middle.setFixedWidth(332)
+        middle = QVBoxLayout(self.middle)
+        middle.setContentsMargins(0, 0, 0, 0)
+        middle.setSpacing(6)
+        middle.addWidget(self.build_widget)
+        middle.addWidget(self.info)
         # setWidget 会替内容开启调色板背景，不能让主窗口的浅色底透进深色详情。
         self.info.setAutoFillBackground(False)
         self.info.setStyleSheet("background:transparent;color:#e6e8ee")
-        self.info_scroll.setStyleSheet("QScrollArea,QScrollArea>QWidget{background:transparent;border:none}"
-                                       "QScrollBar:vertical{width:7px;background:#172232}"
-                                       "QScrollBar::handle:vertical{background:#547090;min-height:20px}")
-        bl.addWidget(self.info_scroll)
-        # 详情的背景：点一下换下一档，只有这里能换（云控 features.overlay_bg 关了不显示）
+        # 详情的背景：点一下换下一档（云控 features.overlay_bg 关了不显示）
         self.bg_btn = QPushButton()
         self.bg_btn.setToolTip("详情的背景，点一下换：通透 → 深色 → 纯黑。\n"
                                "看不清字就换成纯黑，会挡住后面的游戏画面。")
@@ -893,16 +898,19 @@ class ControlPanel(QWidget):
         bg_row.addWidget(self.import_status, 1)
         bg_row.addWidget(self.reimport)
         bg_row.addWidget(self.bg_btn, 0, Qt.AlignRight)
-        bl.addLayout(bg_row)
         self.body_scroll = QScrollArea()
         self.body_scroll.setFrameShape(QScrollArea.NoFrame)
         self.body_scroll.setStyleSheet("QScrollArea,QScrollArea>QWidget{background:transparent;border:none}"
                                        "QScrollBar:vertical{width:6px;background:#172232}"
                                        "QScrollBar::handle:vertical{background:#547090}")
         self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.body_scroll.setWidget(self.body)
+        self.body_scroll.setWidget(self.middle)
+        self.middle.setAutoFillBackground(False)
+        self.body_scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        bl.addWidget(self.body_scroll, 1)
+        bl.addLayout(bg_row)
         self.body.setAutoFillBackground(False)
-        bw_lay.addWidget(self.body_scroll)
+        bw_lay.addWidget(self.body)
         self.edge = QLabel()
         self.edge.setTextFormat(Qt.RichText)
         self.edge.setAlignment(Qt.AlignCenter)
@@ -1017,14 +1025,13 @@ class ControlPanel(QWidget):
         available = max(1, int(bounds.height / k) - 4) if bounds else 800
         target = None
         if not brief:
-            self.info_scroll.setFixedHeight(min(max(55, min(125, available // 5)),
-                                                max(22, self.info.heightForWidth(325) + 4)))
-            self.build_widget.fit_height(max(92, min(305, available - 304)))
+            self.middle.layout().activate()
+            self.middle.setFixedHeight(max(self.middle.minimumSizeHint().height(),
+                                           self.middle.heightForWidth(self.middle.width())))
             self.body.layout().activate()
-            height = max(self.body.minimumSizeHint().height(), self.body.heightForWidth(360))
-            self.body.resize(360, height)
-            width = 366 if height > available else 360
-            height = min(available, height)
+            fixed = max(self.body.minimumSizeHint().height(), self.body.heightForWidth(360))
+            width = 360
+            height = min(available, fixed + self.middle.height())
             target = self._body_position(icon, round(width * k), round(height * k), k)
         small = target is None
         if small:
@@ -1041,7 +1048,7 @@ class ControlPanel(QWidget):
                 self._publish()
                 return
         self.edge.setVisible(small)
-        self.body_scroll.setVisible(not small)
+        self.body.setVisible(not small)
         bw.setFixedSize(width, height)
         if native:
             hb = int(bw.winId())
@@ -1091,6 +1098,7 @@ class ControlPanel(QWidget):
     def _assist_once(self, checked):
         snap = self.engine.snapshot()
         self._assist_session = snap["match"].session_id if checked else None
+        self.engine._set(full_assist_session=self._assist_session)
         self.update_from(snap)
         self.give_back_focus()
 
@@ -1614,10 +1622,16 @@ class ControlPanel(QWidget):
                                  own_stats=snap.get("own_stats", True),
                                  fractional_crit_seen=snap.get("fractional_crit_seen", False))
         self.info.setToolTip("<p>" + "<br>".join(descriptions) + "</p>" if descriptions else "")
-        parts.extend(descriptions)
         counters = match_notes.counter_text(snap, compact=True)
         if counters:
-            parts.append(counters)
+            parts.insert(0, counters)
+        # 选卡和针对装建议优先露出，平时先看出装。
+        middle = self.middle.layout()
+        position = 0 if ev or counters or cs else 1
+        if middle.indexOf(self.info) != position:
+            middle.removeWidget(self.info)
+            middle.insertWidget(position, self.info)
+            self.body_scroll.verticalScrollBar().setValue(0)
         if d:
             tips = match_notes.gameplay(d.get("playstyles"))
             if tips:
@@ -1952,6 +1966,11 @@ def run(make_engine, minimized: bool = False) -> int:
     if note:
         tray.showMessage("海克斯大乱斗助手", note, app_icon(), 8000)
     ov.notify = lambda text: tray.showMessage("海克斯大乱斗助手", text, app_icon(), 12000)
+    from .. import __version__, update
+    root = patch.install_root()
+    if root and not patch.needs_repair(root):
+        patch.cleanup_stages(root)
+        update.cleanup_installers(__version__)
     failed = patch.take_failure()
     if failed:
         incomplete = patch.rollback_incomplete()

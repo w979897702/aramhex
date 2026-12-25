@@ -80,7 +80,7 @@ def test_periodic_reads_rotate_one_column_at_a_time(monkeypatch):
 
 
 def test_full_two_card_recovery_invalidates_old_empty_strip_cache(monkeypatch):
-    from lolhex.vision.detector import BAND
+    from lolhex.vision.detector import _band
     from lolhex.vision.ocr import TextLine
     det,ocr,clock,rect,strip=setup_detector(monkeypatch)
     change_columns(det,rect,strip,0,1,2)
@@ -88,7 +88,7 @@ def test_full_two_card_recovery_invalidates_old_empty_strip_cache(monkeypatch):
     for _ in range(3):
         assert det.check_strip(strip,rect) is None
         clock[0]+=.31
-    x0,y0=int(BAND[0]*rect.width),int(BAND[1]*rect.height)
+    x0, y0, _, _ = _band(rect.width, rect.height)
     ocr.detect=lambda image:[TextLine(name,1,(cx-80-x0,430-y0,cx+80-x0,470-y0))
         for name,cx in zip(["甲甲","乙乙"],[600,960])]
     assert det.scan_full(np.zeros((rect.height,rect.width,3),np.uint8)).matched()==2
@@ -145,7 +145,7 @@ def test_actual_engine_closes_only_after_new_negative_observations(monkeypatch,r
 @pytest.mark.parametrize("reset", ["tracking","calibration","size","matcher","move","full"])
 def test_context_change_resets_negative_confirmation(monkeypatch,reset):
     from lolhex.vision.window import Rect
-    from lolhex.vision.detector import BAND
+    from lolhex.vision.detector import _band
     from lolhex.vision.ocr import TextLine
     det,ocr,clock,rect,strip=setup_detector(monkeypatch)
     change_columns(det,rect,strip,0,1)
@@ -159,7 +159,7 @@ def test_context_change_resets_negative_confirmation(monkeypatch,reset):
         ocr.values=["甲甲","乙乙","丙丙"]
         det.check_strip(strip,Rect(1,0,rect.width,rect.height))
     else:
-        x0,y0=int(BAND[0]*rect.width),int(BAND[1]*rect.height)
+        x0, y0, _, _ = _band(rect.width, rect.height)
         ocr.detect=lambda image:[TextLine(name,1,(cx-80-x0,430-y0,cx+80-x0,470-y0))
             for name,cx in zip(["甲甲","乙乙","丙丙"],[600,960,1320])]
         assert det.scan_full(np.zeros((rect.height,rect.width,3),np.uint8))

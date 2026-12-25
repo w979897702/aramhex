@@ -51,6 +51,18 @@ def test_invalid_cooldown_table(tmp_path, monkeypatch, contents):
     assert data_store.DataStore(tmp_path).spell_cooldowns == {}
 
 
+def test_cooldowns_validate_each_hero_separately(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "冷却.json"
+    valid = {str(n): {"R": {"ammo": False, "cd": [5] * n}} for n in range(1, 7)}
+    broken = {str(n): {"Q": {"ammo": True, "cd": cd}} for n, cd in
+              enumerate(([], [1]*7, [0], [-1], [True], ["10"], [float("nan")]), 10)}
+    broken["１２"] = valid["1"]
+    path.write_text(json.dumps({"heroes": {**valid, **broken}}), encoding="utf8")
+    monkeypatch.setattr(data_store, "SPELL_COOLDOWNS", path)
+    assert data_store._spell_cooldowns() == valid
+    assert caplog.text.count("跳过异常技能冷却数据") == len(broken)
+
+
 def test_packaging_and_all_champions(store):
     assert len(TABLE) == 173 and store.spell_cooldowns == TABLE
     spec = Path(__file__).parents[1] / "packaging/lolhex.spec"

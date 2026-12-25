@@ -100,12 +100,15 @@ def test_vision_closes_only_after_three_misses_and_activates_mage(game, monkeypa
 
     monkeypatch.setattr(e._stop, "wait", wait)
     e._vision_run()
+    e._stop.clear()  # 上面仅停止回放循环，助手仍在运行。
     assert frames == [(), (), (), ("2018",)]
     snap = e.snapshot()
     plan = archmage.plan("22", "ER", e.store.spell_cooldowns)
     assert "150/150" in plan.live_status({"E": 2, "R": 2}, 150, "2018" in snap["picked_augments"])
     assert "点撤销" in augment_links(snap) and "上轮补记" in augment_links(snap)
     e._set(phase="client")
+    assert not e.history.read()
+    e._publish_lcu(e._poll_context("client"), False)
     assert e.history.read()[0]["augments"] == ["2018"]
     assert not e.snapshot().get("picked_augments")
 
@@ -146,7 +149,8 @@ def test_auto_pick_once_undo_and_manual_fallback(game, monkeypatch):
     assert e.snapshot()["picked_augments"] == ("1152",)
 
 
-def test_click_during_empty_frame_ocr_not_retroactive(game, monkeypatch):
+@pytest.mark.parametrize("delay,confirm", [(.029, True), (.03, True), (.031, False), (.1, False)])
+def test_click_during_empty_frame_ocr_not_retroactive(game, monkeypatch, delay, confirm):
     import lolhex.engine as module
 
     game.show()
@@ -154,7 +158,7 @@ def test_click_during_empty_frame_ocr_not_retroactive(game, monkeypatch):
     game.mouse.offer = None
 
     def scan(*_):
-        game.mouse.now += .1
+        game.mouse.now += delay
         game.click(pos=point)
         return None
 
@@ -163,7 +167,7 @@ def test_click_during_empty_frame_ocr_not_retroactive(game, monkeypatch):
         mp.setattr(game.e._detector, "check_strip", scan)
         assert game.scan() is None
     game.close()
-    assert not game.e.snapshot()["picked_augments"]
+    assert game.e.snapshot()["picked_augments"] == (("2018",) if confirm else ())
 
 
 def test_auto_pick_combination_and_manual_override(game, monkeypatch):
@@ -243,7 +247,6 @@ def test_unconfirmed_click_is_never_committed(game, monkeypatch, reason):
 @pytest.mark.parametrize("area", ["panel", "refresh", "gap", "unknown", "outside", "pending"])
 def test_only_card_body_can_be_picked(game, area):
     game.show()
-    game.click()
     x, y = game.point(0)
     if area == "panel":
         win.set_drawn("ControlPanel", [win.Rect(x-5, y-5, 10, 10)])
@@ -260,6 +263,49 @@ def test_only_card_body_can_be_picked(game, area):
     game.click(pos=(x, y))
     game.close()
     assert not game.e.snapshot()["picked_augments"]
+
+
+def test_unknown_card_cancels_previous_click(game):
+    game.show(("2018", None, "1029"))
+    game.click(0)
+    assert game.e._picker.candidate
+    game.click(1)
+    game.close()
+    assert not game.e.snapshot()["picked_augments"]
+
+
+def test_click_outside_or_pending_does_not_override_valid_pick(game):
+    game.show(pending_columns=(False, True, False))
+    game.click(0)
+    candidate = game.e._picker.candidate
+    game.click(1)
+    game.click(pos=(game.mouse.rect.left + 5, game.mouse.rect.bottom - 5))
+    game.e._mask_offer_columns((False, False, True))
+    game.show(("2018", "1152", "2128"))
+    assert candidate and game.e._picker.candidate == candidate
+    game.close()
+    assert game.e.snapshot()["picked_augments"] == ("2018",)
+
+
+@pytest.mark.parametrize("delay,confirm", [(3.49, True), (3.51, False)])
+def test_close_grace_uses_click_time_only(game, delay, confirm):
+    game.show()
+    game.mouse.now += 1
+    game.click()
+    game.e._picker.miss()
+    game.mouse.now += delay
+    game.poll(False)
+    game.close(2)
+    assert bool(game.e.snapshot()["picked_augments"]) == confirm
+
+
+@pytest.mark.parametrize("dy,accepted", [(.24, True), (.25, False), (.30, False)])
+def test_card_bottom_boundary(game, dy, accepted):
+    game.show()
+    x, y, r, b = game.mouse.offer.boxes[0]
+    game.click(pos=((x+r)//2, (y+b)//2 + int(dy * game.mouse.rect.height)))
+    game.close()
+    assert bool(game.e.snapshot()["picked_augments"]) == accepted
 
 
 def test_pick_loop_waits_for_stable_screen(game, monkeypatch):
@@ -279,3 +325,4 @@ def test_pick_loop_waits_for_stable_screen(game, monkeypatch):
     assert delays == [.016, .016]
     win.read_cursor_pos.assert_called_once_with()
     assert e._picker.candidate == (1, "1152", game.mouse.now)
+    assert e._take_rescan() == "hot"

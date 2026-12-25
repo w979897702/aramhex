@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
 
 from .. import DATA_HOMEPAGE, HOMEPAGE, __version__, cloud, cloudsettings, i18n, logupload, official, patch, recommend, update
 from .. import diagnostics, update_signatures
-from ..config import UPDATE_MIRROR_AUTO, UPDATE_MIRROR_PRESETS, is_portable, normalize_update_mirror
+from ..config import (OVERLAY_BGS, UPDATE_MIRROR_AUTO, UPDATE_MIRROR_PRESETS, is_portable,
+                      normalize_update_mirror, resolve_update_mirrors)
 from ..vision import window as win
 from ..data.public import BANDS
 from . import autostart, theme
@@ -45,6 +46,7 @@ VERDICT_CN = {"best": ("首选", "#2e9d5b"), "ok": ("可选", "#3b7dd8"), "rerol
 PHASE_CN = {None: "未检测到英雄联盟", "client": "客户端（选英雄界面会自动识别英雄）", "ingame": "对局中"}
 VISION_CN = {"idle": "待机", "paused": "游戏不在前台，暂停", "scanning": "扫描中"}
 SAVED_TEXT = "<span style='color:#2e9d5b'>已保存</span>"
+DATA_SYNC_FAILED = "统计数据这次没连上，稍后会自动再试。"
 
 
 def app_icon() -> QIcon:
@@ -150,6 +152,7 @@ class UpdateWorker(QThread):
     data_done = Signal(str)
     manual = Signal(str, dict)
     silent_failed = Signal(str)
+    repair_needed = Signal()
     cloud = Signal(dict)
 
     def __init__(self, mode: str, info: dict | None = None, parent=None, strict: bool = False, data_sync=None,
@@ -157,23 +160,26 @@ class UpdateWorker(QThread):
         super().__init__(parent)
         self.mode, self.info, self.strict, self.data_sync = mode, info, strict, data_sync
         self.silent, self.mirror = silent, mirror
+        # 版本线程可先于统计下载结束，优先用主窗口的信号接收迟到的同步结果。
+        self.data_callback = getattr(parent, "manual_data_result", self.data_done).emit
 
     def _check_data(self):
         try:
             msg = self.data_sync()
         except Exception:
             logging.getLogger(__name__).warning("手动同步统计数据失败")
-            msg = "统计数据这次没连上，稍后会自动再试。"
+            msg = DATA_SYNC_FAILED
         try:
-            self.data_done.emit(msg)
+            self.data_callback(msg)
         except RuntimeError:
             pass  # 版本检查已结束并释放线程，数据状态仍由主界面刷新
 
-    def _cannot_download(self, reason: str):
+    def _cannot_download(self, reason: str, *, release_only=False):
         if self.silent:
             self.silent_failed.emit(reason)
         else:
-            self.manual.emit(reason, update.pan_links())
+            # 验签失败后只允许访问发布页，不能把同一镜像再次作为手动下载入口。
+            self.manual.emit(reason, {"release_only": True} if release_only else update.pan_links())
 
     def run(self):
         try:
@@ -207,13 +213,11 @@ class UpdateWorker(QThread):
                     return
                 except update_signatures.SignatureError as e:
                     log.warning("增量更新签名校验失败：%s", e)
-                    reason = f"增量更新签名校验失败，已停止更新。{e}"
-                    if self.silent:
-                        self.silent_failed.emit(reason)
-                    else:
-                        self.manual.emit(reason, {})  # 不再请求备用下载链接，直接说明拒绝原因
+                    self._cannot_download(f"增量更新签名校验失败，已停止更新。{e}", release_only=True)
                     return
                 except patch.NeedFullInstall as e:
+                    if isinstance(e, patch.IncompleteRollback):
+                        self.repair_needed.emit()
                     log.info("要整包更新：%s", e)
                     reason = str(e) if isinstance(e, patch.IncompleteRollback) else "这次更新需要重新下载安装包。"
                 except Exception as e:
@@ -226,7 +230,10 @@ class UpdateWorker(QThread):
                 self.phase.emit("从 GitHub 下载安装包…")
                 try:
                     self.ready.emit(str(update.download(self.info, self.progress.emit, mirror=self.mirror,
-                                                        slow_bps=0 if self.silent else update.SLOW_BPS)))
+                                                        slow_bps=50000 if self.silent else update.SLOW_BPS)))
+                except update_signatures.SignatureError as e:
+                    log.warning("安装包签名校验失败：%s", e)
+                    self._cannot_download(f"安装包签名校验失败，已停止更新。{e}", release_only=True)
                 except update.SlowDownload as e:
                     log.info("GitHub %s", e)
                     self._cannot_download("从 GitHub 下载太慢。")
@@ -250,11 +257,13 @@ def about_html() -> str:
 
 
 class MainWindow(QMainWindow):
+    manual_data_result = Signal(str)
     item_sets_done = Signal(str, bool, str)
 
     def __init__(self, engine, overlay):
         super().__init__()
         self.engine = engine
+        self.manual_data_result.connect(self._manual_data_result)
         self.overlay = overlay
         self._names: dict[str, str] = {}
         self._cand_ids: list = []
@@ -289,6 +298,11 @@ class MainWindow(QMainWindow):
         head.addWidget(self.btn_dash)
         self._show_primary()
         lay.addLayout(head)
+        self.repair_notice = QLabel("上次更新未完整还原，已保留备份。请用完整安装包修复，便携版请解压到新目录。")
+        self.repair_notice.setWordWrap(True)
+        self.repair_notice.setStyleSheet("color:#a43822;background:#fff1e7;padding:6px")
+        self.repair_notice.setVisible(patch.needs_repair())
+        lay.addWidget(self.repair_notice)
 
         # 有新版本时才显示
         self.update_bar = _card("notice")
@@ -391,11 +405,17 @@ class MainWindow(QMainWindow):
         guide.addWidget(QLabel("<b>第一次使用</b>"))
         for step in ("① 游戏画面设为无边框或窗口模式，方便识别海克斯。",
                      "② 选人时查看流派，助手会将配装导入游戏商店。",
-                     "③ 局内按 P 在商店选同名方案购买，点击浮窗查看加点和海克斯。"):
+                     "③ 局内单按 Alt 切换浮窗，按 P 在商店选同名方案购买。"):
             guide.addWidget(QLabel(step))
         self.example = QPushButton("预览示例 · 提莫")
         self.example.clicked.connect(lambda: self._preview_link("preview:17"))
-        guide.addWidget(self.example, 0, Qt.AlignLeft)
+        actions = QHBoxLayout()
+        actions.addWidget(self.example)
+        actions.addStretch()
+        self.dismiss_welcome = QPushButton("知道了")
+        self.dismiss_welcome.clicked.connect(self._dismiss_welcome)
+        actions.addWidget(self.dismiss_welcome)
+        guide.addLayout(actions)
         l1.addWidget(self.welcome)
         self._item_sets_busy = False
         self._item_sets_seen = None
@@ -511,6 +531,11 @@ class MainWindow(QMainWindow):
 
     # ---------- 设置 ----------
 
+    def _dismiss_welcome(self):
+        self.engine.settings.seen_welcome = True
+        self.welcome.hide()
+        self._write_settings()
+
     def _settings_tab(self) -> QWidget:
         """设置页：一屏放下，不用滚动；改了马上生效，没有「保存」按钮。"""
         s = self.engine.settings
@@ -519,7 +544,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 6, 14, 6)
         outer.setSpacing(4)
         g = QGridLayout()
-        g.setVerticalSpacing(4)
+        g.setVerticalSpacing(3)
         g.setHorizontalSpacing(10)
         g.setColumnStretch(1, 1)
         outer.addLayout(g)
@@ -540,7 +565,11 @@ class MainWindow(QMainWindow):
         self.set_corner.setCurrentIndex(0 if s.overlay_corner == "top-right" else 1)
         self.set_corner.setToolTip("对局中收起详情后按钮隐藏，鼠标移到原位置附近再出现，点击可展开。\n"
                                    "选英雄、三选一推荐标签和未识别英雄的提示照常显示。")
-        # 详情的背景只在详情里点「背景」按钮换，设置页没有这一项：存设置、马上生效
+        self.set_bg = QComboBox()
+        for code, title in OVERLAY_BGS:
+            self.set_bg.addItem("背景 · " + title, code)
+        self.set_bg.setCurrentIndex(max(0, self.set_bg.findData(s.overlay_bg)))
+        self.set_bg.currentIndexChanged.connect(lambda: self._bg_picked(self.set_bg.currentData()))
         panel = getattr(self.overlay, "panel", None)
         if hasattr(panel, "bg_picked"):
             panel.bg_picked.connect(self._bg_picked)
@@ -575,12 +604,11 @@ class MainWindow(QMainWindow):
         theme.mark(self.hotkey_status, muted=True)
         if hotkey_service:
             hotkey_service.status_changed.connect(self.hotkey_status.setText)
-        # 仅在自定义模式展示录入框和冲突提示。
+        # 仅在自定义模式展示录入框，默认快捷键也需要显示状态。
         self.hotkey_box = QWidget()
         hotkey_lay = QVBoxLayout(self.hotkey_box)
         hotkey_lay.setContentsMargins(0, 0, 0, 0)
         hotkey_lay.addLayout(hotkey_row)
-        hotkey_lay.addWidget(self.hotkey_status)
         # 三选一标签放卡片上方还是下方，右边的示意图跟着选项变
         self.set_badge = QComboBox()
         for code, name in BADGE_POSITIONS:
@@ -600,15 +628,17 @@ class MainWindow(QMainWindow):
                                   "关掉就都不发。")
 
         w.setObjectName("preferences")
-        for index, title in ((2, "浮窗显示"), (7, "本机联动"), (12, "数据更新")):
+        for index, title in ((1, "浮窗显示"), (7, "本机联动"), (12, "数据更新")):
             section = label(title)
             section.setObjectName("section")
             g.addWidget(section, index, 0)
         g.addWidget(label("游戏语言"), 0, 0)
         g.addWidget(self.set_lang, 0, 1)
         g.addWidget(self.set_auto, 0, 2)
-        g.addWidget(label("浮窗位置"), 1, 0)
-        g.addWidget(self.set_corner, 1, 1)
+        appearance = QHBoxLayout()
+        appearance.addWidget(self.set_corner, 1)
+        appearance.addWidget(self.set_bg, 1)
+        g.addLayout(appearance, 1, 1)
         self.reset_position = QPushButton("重置位置")
         self.reset_position.clicked.connect(self._reset_position)
         g.addWidget(self.reset_position, 1, 2)
@@ -624,7 +654,11 @@ class MainWindow(QMainWindow):
         g.addWidget(self.hotkey_mode, 4, 1)
         self.hotkey_label = label("组合键")
         g.addWidget(self.hotkey_label, 5, 0)
-        g.addWidget(self.hotkey_box, 5, 1)
+        hotkey_details = QVBoxLayout()
+        hotkey_details.setSpacing(2)
+        hotkey_details.addWidget(self.hotkey_box)
+        hotkey_details.addWidget(self.hotkey_status)
+        g.addLayout(hotkey_details, 5, 1)
         self._show_hotkey_row()
         # 示意图和本机读取选项并排，腾出独立的更新区域。
         g.addWidget(label("三选一标签"), 6, 0)
@@ -684,15 +718,19 @@ class MainWindow(QMainWindow):
         self.set_update_mirror.setCurrentIndex(self.set_update_mirror.findData("custom") if custom else selected)
         self.set_update_mirror_custom = QLineEdit(s.update_mirror if custom else "")
         self.set_update_mirror_custom.setPlaceholderText("https://example.com/")
-        self.set_update_mirror_custom.setToolTip("仅填写可信 HTTPS 加速前缀。留空或地址无效时直连 GitHub。")
+        self.set_update_mirror_custom.setToolTip("仅填写可信 HTTPS 加速前缀。地址无效时保留原设置。")
         self.set_update_mirror_custom.setVisible(custom)
         self.set_update_mirror.currentIndexChanged.connect(self._update_settings_edited)
         self.set_update_mirror_custom.editingFinished.connect(self._update_settings_edited)
         mirror_row = QHBoxLayout()
         mirror_row.addWidget(self.set_update_mirror)
         mirror_row.addWidget(self.set_update_mirror_custom, 1)
+        self.mirror_error = QLabel("请输入有效 HTTPS 地址")
+        self.mirror_error.setStyleSheet("color:#b42318")
+        self.mirror_error.hide()
         g.addWidget(label("更新加速"), 15, 0)
         g.addLayout(mirror_row, 15, 1, 1, 2)
+        g.addWidget(self.mirror_error, 16, 1, 1, 2, Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
@@ -825,10 +863,12 @@ class MainWindow(QMainWindow):
                 self._cloud_popups(cfg)
             finally:
                 self._popup_open = False
+        dd = snap.get("data") or {}
+        if self._deferred_toast and self._deferred_toast.startswith(DATA_SYNC_FAILED):
+            self._clear_stale_data_failure(dd)
         if self._deferred_toast:
             text, self._deferred_toast = self._deferred_toast, None
             self._toast(text)
-        dd = snap.get("data") or {}
         note = dd.get("data_note")
         if note and note.get("id") != self._shown_note:
             self._shown_note = note["id"]
@@ -895,6 +935,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "set_data"):
             return
         pairs = [(self.set_data, lambda w: w.setChecked(s.check_data_updates)),
+                 (self.set_bg, lambda w: w.setCurrentIndex(max(0, w.findData(s.overlay_bg)))),
                  (self.set_corner, lambda w: w.setCurrentIndex(0 if s.overlay_corner == "top-right" else 1)),
                  (self.set_badge, lambda w: w.setCurrentIndex(max(0, w.findData(s.badge_position)))),
                  (self.set_lang, lambda w: w.setCurrentIndex(max(0, w.findData(s.game_lang)))),
@@ -1019,6 +1060,8 @@ class MainWindow(QMainWindow):
         on = mode == "custom" or (mode == "legacy" and cloud.feature("overlay_hotkey", False))
         self.hotkey_label.setVisible(on)
         self.hotkey_box.setVisible(on)
+        self.hotkey_status.setVisible(on or mode == "alt")
+        self.set_bg.setVisible(cloud.feature("overlay_bg"))
         self.corner_hint.setVisible(not on)
         # 1.3.1「对局中一直显示浮窗按钮」：云控关掉时不显示（也不生效，见 Engine.on_demand）；勾着时说明改成锁帧提醒
         allowed = self._pin_allowed()
@@ -1113,6 +1156,9 @@ class MainWindow(QMainWindow):
     def _bg_picked(self, code: str) -> None:
         """详情里点了「背景」按钮：记成玩家选的（以后云控改默认值不碰），马上生效并写进设置文件。"""
         self.engine.settings.set_by_user("overlay_bg", code)
+        previous = self.set_bg.blockSignals(True)
+        self.set_bg.setCurrentIndex(max(0, self.set_bg.findData(code)))
+        self.set_bg.blockSignals(previous)
         self.overlay.apply_bg()
         self._write_settings()
 
@@ -1142,10 +1188,17 @@ class MainWindow(QMainWindow):
         value = self.set_update_mirror.currentData()
         custom = value == "custom"
         self.set_update_mirror_custom.setVisible(custom)
+        self.mirror_error.hide()
         if custom:
+            if self.sender() == self.set_update_mirror:
+                self.save_hint.clear()
+                self.set_update_mirror_custom.setFocus()
+                return
             value = normalize_update_mirror(self.set_update_mirror_custom.text())
-            if value == UPDATE_MIRROR_AUTO:
-                value = ""  # 自定义框只接受 HTTPS 地址
+            if not value or value == UPDATE_MIRROR_AUTO:
+                self.save_hint.clear()
+                self.mirror_error.show()
+                return
             self.set_update_mirror_custom.setText(value)
         s.update_mirror = value
         if hasattr(self.engine.store, "set_update_mirror"):
@@ -1226,7 +1279,8 @@ class MainWindow(QMainWindow):
             if manual:
                 QMessageBox.information(self, "检查更新", "正在检查或下载更新，请稍候。")
             return
-        self._data_msg = "统计数据正在后台检查。" if manual else ""
+        if manual:
+            self._data_msg = "统计数据正在后台检查。"
         mirror = getattr(self.engine.settings, "update_mirror", "")
         self._worker = UpdateWorker("check", parent=self, strict=manual, data_sync=self._sync_data_now if manual else None,
                                     **({"mirror": mirror} if mirror else {}))
@@ -1244,16 +1298,35 @@ class MainWindow(QMainWindow):
         self._retire_when_done("_worker", self._worker)
         self._worker.start()
 
+    def _manual_data_result(self, message):
+        self._data_msg = message
+        if message.startswith(DATA_SYNC_FAILED):
+            self._data_at_failure = getattr(self.engine.store, "data_updated_at", None)
+            if self._busy():
+                self._deferred_toast = message
+            else:
+                self._toast(message)
+
+    def _clear_stale_data_failure(self, data):
+        """旧快照也可能没有错误，只有切到更新的数据后才撤回失败提示。"""
+        updated = data.get("data_updated_at")
+        if data.get("sync_error") or not updated or updated <= (getattr(self, "_data_at_failure", None) or 0):
+            return
+        if getattr(self, "_data_msg", "").startswith(DATA_SYNC_FAILED):
+            self._data_msg = ""
+        if self._deferred_toast and self._deferred_toast.startswith(DATA_SYNC_FAILED):
+            self._deferred_toast = None
+
     def _sync_data_now(self) -> str:
         """「检查更新」按钮：马上查统计数据（不管自动更新开关）和官方资料，返回结果。"""
         st = self.engine.store
         changed = st.sync_data(force=True, manual=True)
         ds = st.dataset
         tail = f"（{ds.patch} 版本，截至 {str(ds.snapshot_at)[5:10]}）" if ds else ""
-        if changed:
+        if st.sync_error:
+            msg = DATA_SYNC_FAILED
+        elif changed:
             msg = f"统计数据已更新{tail}。"
-        elif st.sync_error:
-            msg = "统计数据这次没连上，稍后会自动再试。"
         else:
             msg = f"统计数据已是最新{tail}。"
         # 官方资料（英雄、海克斯、装备、召唤师技能）平时按云控间隔查（可能 30 天一次），按钮上也马上查一次。
@@ -1356,6 +1429,7 @@ class MainWindow(QMainWindow):
         self._worker = UpdateWorker("download", info=self._update_info, parent=self, silent=silent,
                                     mirror=getattr(self.engine.settings, "update_mirror", ""))
         self._worker.phase.connect(self._update_phase)
+        self._worker.repair_needed.connect(self.repair_notice.show)
         self._worker.progress.connect(
             lambda done, total: show_progress(self.update_progress, self._update_stage.rstrip("…"), done, total))
         if silent:
@@ -1457,24 +1531,42 @@ class MainWindow(QMainWindow):
         hard_exit_later()
 
     def _offer_manual(self, reason: str, links: dict | None = None):
-        """更新没能在软件里完成：提示原因，按钮直接打开网盘下载（链接从官网读，每次发版会换）或官网下载区。"""
+        """仅展示真实可用的下载入口。"""
         self.update_progress.hide()
         self.btn_update.setEnabled(True)
         self.btn_update.setText("重试更新")
         links = links or {}
-        pan = links.get("portable" if is_portable() else "setup")
+        release_only = links.get("release_only", False)
+        pan = None if release_only else links.get("portable" if is_portable() else "setup")
         instructions = ("请下载便携版，解压到新目录；退出旧助手后，将旧目录的 userdata 文件夹复制到新目录以保留设置。"
                         if is_portable() else "请下载新版本，直接覆盖安装，设置会保留。")
         box = QMessageBox(QMessageBox.Information, "更新", f"{reason}\n{instructions}", parent=self)
-        b_pan = box.addButton("网盘下载", QMessageBox.AcceptRole)
-        b_site = box.addButton("官网下载", QMessageBox.ActionRole)
+        info = self._update_info or {}
+        version = info.get("version")
+        filename = f"AramHex-Setup-{version}.exe"
+        url = f"{update.RELEASES_PAGE}/download/v{version}/{filename}"
+        direct = None
+        if (not release_only and not is_portable() and info.get("url") == url and update.FILE_RE.fullmatch(filename)
+                and info.get("sha256")):
+            mirrors = resolve_update_mirrors(self.engine.settings.update_mirror)
+            direct = (mirrors[0] if mirrors else "") + url
+        page = update.RELEASES_PAGE
+        b_pan = box.addButton("网盘下载", QMessageBox.AcceptRole) if pan else None
+        b_direct = box.addButton("直链下载", QMessageBox.ActionRole) if direct else None
+        b_site = box.addButton("GitHub 发布页", QMessageBox.ActionRole)
+        b_copy = box.addButton("复制链接", QMessageBox.ActionRole)
         box.addButton("取消", QMessageBox.RejectRole)
-        box.setDefaultButton(b_pan)
+        box.setDefaultButton(b_pan or b_direct or b_site)
         box.exec()
-        if box.clickedButton() is b_pan:
-            webbrowser.open(pan or update.download_page())
-        elif box.clickedButton() is b_site:
-            webbrowser.open(update.download_page())
+        clicked = box.clickedButton()
+        if b_pan and clicked is b_pan:
+            webbrowser.open(pan)
+        elif b_direct and clicked is b_direct:
+            webbrowser.open(direct)
+        elif clicked is b_site:
+            webbrowser.open(page)
+        elif clicked is b_copy:
+            QApplication.clipboard().setText(direct or pan or page)
 
     def _install(self, path: str):
         show_progress(self.update_progress, "下载完成，正在启动安装程序…", 1, 1)
@@ -1607,8 +1699,10 @@ class MainWindow(QMainWindow):
         if warnings:
             line += "<br><span style='color:#ad491c'>" + "　".join(warnings) + "</span>"
         self.status.setText(line)
+        self._clear_stale_data_failure(dd)
         if hasattr(self, "about_data"):
-            self.about_data.setText("统计数据：" + data_status_html(dd))
+            failure = " · 同步失败，稍后重试" if getattr(self, "_data_msg", "").startswith(DATA_SYNC_FAILED) else ""
+            self.about_data.setText("统计数据：" + data_status_html(dd) + failure)
         dp = dd.get("data_progress")
         if dp:
             show_progress(self.data_progress, "统计数据更新中", dp.get("done"), dp.get("total"))
@@ -1616,7 +1710,7 @@ class MainWindow(QMainWindow):
             self.data_progress.hide()
 
         h, hid = snap.get("hero"), snap.get("hero_id")
-        self.welcome.setVisible(not h and snap.get("phase") != "ingame")
+        self.welcome.setVisible(not self.engine.settings.seen_welcome and not h and snap.get("phase") != "ingame")
         self.btn_import_item_sets.setVisible(bool(h))
         self.item_set_status.setVisible(bool(h))
         self.restore_hero.setText("预览中 · 返回我的英雄" if snap.get("preview_hero_id") else "恢复自动")

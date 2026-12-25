@@ -145,6 +145,8 @@ def test_api_unreachable_auto_finds_full_installer(signed_metadata, monkeypatch)
 
     def get(url, **kwargs):
         calls.append(url)
+        if url == update.API:
+            raise requests.Timeout("直连超时")
         if url == second + manifest:
             return response({"version": VERSION, "url": "https://untrusted.example/setup.exe"})
         if url == second + sums:
@@ -153,7 +155,7 @@ def test_api_unreachable_auto_finds_full_installer(signed_metadata, monkeypatch)
 
     monkeypatch.setattr(requests, "get", get)
     info = update.check("1.0.0", strict=True, mirror="auto")
-    assert calls == [update.API, manifest, first + manifest, second + manifest, sums, first + sums, second + sums]
+    assert calls == [update.API, first + manifest, second + manifest, second + sums]
     assert info["version"] == VERSION and info["file"] == INFO["file"]
     assert info["url"] == RELEASE + "/" + INFO["file"] and info["sha256"] == SHA
 
@@ -221,7 +223,7 @@ def test_auto_patch_recovers_at_second_node(signed_metadata, tmp_path, monkeypat
     monkeypatch.setattr(cloud, "get_update", get)
     (tmp_path / patch.EXE).write_bytes(b"old")
     prepared = patch.prepare(VERSION, root=tmp_path, mirror="auto")
-    assert calls[:-1] == [base + "/manifest.json" for base in patch.manifest_sources(VERSION, "auto")[:5]]
+    assert calls[:-1] == [base + "/manifest.json" for base in patch.manifest_sources(VERSION, "auto")[:5:2]]
     assert calls[-1] == second + "/files/" + patch.EXE
     assert (prepared.staging / patch.EXE).read_bytes() == BODY
     patch.discard_prepared(prepared)
@@ -333,7 +335,7 @@ def test_silent_lifecycle(window, monkeypatch, tmp_path, kind):
     win._update_found(INFO)
     assert win._worker.silent
     finish_download(win)
-    assert calls == (["auto"] if kind == "patch" else ["auto", ("auto", 0)])
+    assert calls == (["auto"] if kind == "patch" else ["auto", ("auto", 50000)])
     assert win._staged_update == dict(kind=kind, version=VERSION, payload=payload, prompted=False)
     win._notify_tick()
     win.engine._set(phase="client", champ_select={"bench": []})
@@ -383,6 +385,90 @@ def test_replace_and_quit_cleanup(window, tmp_path):
     assert not staging.exists()
 
 
+def test_manual_choices_without_pan(window, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    choices = []
+
+    def copy(box):
+        choices.append([b.text() for b in box.buttons()])
+        return next(b for b in box.buttons() if b.text() == "复制链接")
+
+    monkeypatch.setattr(QMessageBox, "clickedButton", copy)
+    window._update_info = dict(INFO, url=RELEASE + "/" + INFO["file"])
+    mainwindow.MainWindow._offer_manual(window, "失败", {})
+    assert "网盘下载" not in choices[-1] and "直链下载" in choices[-1] and "GitHub 发布页" in choices[-1]
+    assert QApplication.clipboard().text() == DEFAULT_UPDATE_MIRRORS[0] + window._update_info["url"]
+    window._update_info = {}
+    mainwindow.MainWindow._offer_manual(window, "失败", {})
+    assert "直链下载" not in choices[-1] and QApplication.clipboard().text() == update.RELEASES_PAGE
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_bad_signature_only_links_to_release(window, monkeypatch, full):
+    def reject(*a, **kw):
+        raise mainwindow.update_signatures.SignatureError("签名不匹配")
+
+    def need_full(*a, **kw):
+        raise patch.NeedFullInstall()
+
+    monkeypatch.setattr(patch, "prepare", need_full if full else reject)
+    monkeypatch.setattr(update, "download", reject if full else lambda *a, **kw: pytest.fail("禁止降级"))
+    monkeypatch.setattr(update, "pan_links", lambda: pytest.fail("不应请求网盘"))
+    window._update_info = dict(INFO, url=RELEASE + "/" + INFO["file"])
+    worker = mainwindow.UpdateWorker("download", window._update_info, mirror="auto")
+    errors = []
+    worker.manual.connect(lambda reason, links: errors.append((reason, links)))
+    worker.run()
+    (reason, links), = errors
+    assert "签名校验失败" in reason
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    def copy(box):
+        assert {b.text() for b in box.buttons()} == {"GitHub 发布页", "复制链接", "取消"}
+        return next(b for b in box.buttons() if b.text() == "复制链接")
+    monkeypatch.setattr(QMessageBox, "clickedButton", copy)
+    mainwindow.MainWindow._offer_manual(window, reason, links)
+    assert QApplication.clipboard().text() == update.RELEASES_PAGE
+
+
+def test_data_failure_clears_only_after_new_success(window, monkeypatch):
+    window.show()
+    store = window.engine.store
+    store.data_updated_at = 100
+    monkeypatch.setattr(window, "_busy", lambda: True)
+    window._manual_data_result(mainwindow.DATA_SYNC_FAILED)
+    for stamp, error in [(100, None), (101, "超时")]:
+        store.data_updated_at, store.sync_error = stamp, error
+        window.refresh()
+        assert "同步失败" in window.about_data.text() and window._deferred_toast
+    store.sync_error = None
+    window.refresh()
+    assert not window._data_msg and "同步失败" not in window.about_data.text()
+    assert not window._deferred_toast
+
+
+def test_incomplete_rollback_banner_and_delayed_sync_error(window, monkeypatch):
+    window.show()
+
+    def broken(*a, **k):
+        raise patch.IncompleteRollback("上次更新未完整还原")
+
+    monkeypatch.setattr(patch, "prepare", broken)
+    monkeypatch.setattr(window, "_busy", lambda: False)
+    messages = []
+    monkeypatch.setattr(window, "_toast", messages.append)
+    window._update_found(dict(INFO, url=None))
+    if not window._worker:
+        window._start_update(silent=True)
+    finish_download(window)
+    window.refresh()
+    assert not window.repair_notice.isHidden()
+    worker = mainwindow.UpdateWorker("check", parent=window, data_sync=lambda: mainwindow.DATA_SYNC_FAILED)
+    worker._check_data()
+    window.refresh()
+    assert "同步失败" in window.about_data.text()
+    assert "没连上" in messages[-1]
+
+
 def test_settings_controls(window):
     combo, editor = window.set_update_mirror, window.set_update_mirror_custom
     assert combo.currentData() == "auto" and editor.isHidden()
@@ -398,11 +484,13 @@ def test_settings_controls(window):
     assert not editor.isHidden()
     editor.setText("http://invalid.example")
     editor.editingFinished.emit()
-    assert editor.text() == Settings.load().update_mirror == ""
+    assert editor.text() == "http://invalid.example" and Settings.load().update_mirror == ""
+    assert not window.mirror_error.isHidden() and not window.save_hint.text()
     editor.setText("https://another.example")
     editor.editingFinished.emit()
     saved = Settings.load()
     assert not saved.auto_update and saved.update_mirror == editor.text() == "https://another.example/"
+    assert window.mirror_error.isHidden()
     combo.setCurrentIndex(0)
     assert editor.isHidden() and Settings.load().update_mirror == "auto"
 

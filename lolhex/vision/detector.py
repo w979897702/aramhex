@@ -76,10 +76,9 @@ TRIAL_S = 3.0
 
 
 def _band(W: int, H: int) -> tuple[int, int, int, int]:
-    """整块扫描的区域（像素）。16:9 及更宽照旧；4:3 这类窄屏四选一两边的卡贴近画面边缘，
-    左右放宽到能盖住最外侧标题（卡心离中线 1.5 个卡距，再留约 0.1 个窗口高度给长名字）。"""
-    half = min(0.5, (1.5 * CARD_SPACING_H + 0.11) * H / max(1, W))
-    bx0, bx1 = min(BAND[0], 0.5 - half), max(BAND[2], 0.5 + half)
+    """按高度覆盖四选一最外侧标题，带鱼屏不把两边的多余画面一起缩小。"""
+    half = min(0.5, (1.5 * CARD_SPACING_H + 0.17) * H / max(1, W))
+    bx0, bx1 = 0.5 - half, 0.5 + half
     return int(bx0 * W), int(BAND[1] * H), int(bx1 * W), int(BAND[3] * H)
 
 
@@ -1157,10 +1156,10 @@ class AugmentDetector:
                 log.debug("海克斯OCR source=strip column=%d raw=%r confidence=%.3f match=%r score=%.1f",
                           i, txt, conf, aid, sc)
             else:
-                txt, aid, sc = old["text"], old["aid"], old["score"]
+                txt, aid, sc, conf = old["text"], old["aid"], old["score"], old["conf"]
             columns[i] = (read, aid, txt, sc)
-            if i == probe and not aid and not txt.strip():
-                # 一个字也算有字：定位和卡片数对不上时，最边上那列常常只读到半个名字的一个字
+            if i == probe and not aid and (not txt.strip() or conf < .45):
+                # 地形移动时常出现低置信乱码；高置信残字仍全读，以便发现布局变化。
                 skip_rest = True
         for i, (x0, y0, x1, y1) in enumerate(pb):
             read, aid, txt, sc = columns[i]
@@ -1342,7 +1341,7 @@ class AugmentDetector:
         spacing = min(right - left for left, right in zip(centers, centers[1:]))
         for i, b in enumerate(pb):
             title_y = (b[1] + b[3]) / 2 + win.top
-            if abs(x - centers[i]) < spacing * .41 and -.15 < (y - title_y) / win.height < .20:
+            if abs(x - centers[i]) < spacing * .41 and -.15 < (y - title_y) / win.height < .245:
                 return i
         return None
 

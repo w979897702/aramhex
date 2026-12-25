@@ -13,7 +13,7 @@ import pytest
 
 from lolhex.engine import Engine
 from lolhex.vision import capture, window
-from lolhex.vision.detector import AugmentDetector, BAND, Calibration, DETECT_MAX_W
+from lolhex.vision.detector import AugmentDetector, _band, Calibration, DETECT_MAX_W
 from lolhex.vision.matcher import NameMatcher
 from lolhex.vision.ocr import OCR
 
@@ -37,8 +37,8 @@ def make_detector(monkeypatch, *, origin=(0, 0), path=None, words=None, centers=
     clock = [100.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     rect = window.Rect(*origin, WIDTH, HEIGHT)
-    x0, y0 = int(BAND[0] * WIDTH), int(BAND[1] * HEIGHT)
-    scale = DETECT_MAX_W / (int(BAND[2] * WIDTH) - x0)
+    x0, y0, x1, _ = _band(WIDTH, HEIGHT)
+    scale = DETECT_MAX_W / (x1 - x0)
     words = list(words or WORDS[:3]) + ["ordinary body"] * 9
     bounds = [(x - 90, 865, x + 90, 905) for x in centers]
     bounds += [(x - 90, y, x + 90, y + 40) for y in (1200, 1350, 1500) for x in CENTERS]

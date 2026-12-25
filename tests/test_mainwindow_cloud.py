@@ -234,20 +234,29 @@ def _panel_alpha(ov):
     return QColor(re.search(r"QWidget#body\{background:(#[0-9a-f]+)", css).group(1)).alpha()
 
 
+def test_invalid_bg_defaults_to_first_choice(mw):
+    w, settings, *_ = mw
+    settings.overlay_bg = "invalid"
+    w._sync_settings_form()
+    assert w.set_bg.currentIndex() == 0
+    w._bg_picked("unknown")
+    assert w.set_bg.currentIndex() == 0
+
+
 def test_panel_bg_button_cycles_and_saves(mw):
     """1.2.0：详情右下角「背景」按钮，点一下换下一档：通透（约72%）→ 深色 → 纯黑，
-    马上生效并写进设置文件；设置页没有这一项。三选一标签的底色不变。"""
-    from PySide6.QtWidgets import QLabel
+    马上生效并同步到设置页。三选一标签的底色不变。"""
     from lolhex.config import Settings
     from lolhex.ui import overlay
     w, s, _, cloud, home = mw
     ov = w.overlay
     btn = ov.panel.bg_btn
-    assert not hasattr(w, "set_bg") and not any("底色" in l.text() or "背景" in l.text() for l in w.findChildren(QLabel))
+    assert w.set_bg.currentData() == s.overlay_bg
     assert s.overlay_bg == "standard" and btn.text() == "背景：通透" and not btn.isHidden()
     assert ov.panel.PANEL_BG["standard"] == "#b8111721" and _panel_alpha(ov) == 0xb8
     btn.click()
     assert s.overlay_bg == "dark" and btn.text() == "背景：深色" and 150 <= _panel_alpha(ov) < 255
+    assert w.set_bg.currentData() == "dark"
     assert Settings.load(home / "config.json").overlay_bg == "dark" and "overlay_bg" in s.user_set
     btn.click()
     assert s.overlay_bg == "solid" and btn.text() == "背景：纯黑" and _panel_alpha(ov) == 255
@@ -257,6 +266,8 @@ def test_panel_bg_button_cycles_and_saves(mw):
     btn.click()
     assert s.overlay_bg == "standard" and btn.text() == "背景：通透" and _panel_alpha(ov) == 0xb8
     assert Settings.load(home / "config.json").overlay_bg == "standard"
+    w.set_bg.setCurrentIndex(w.set_bg.findData("solid"))
+    assert btn.text() == "背景：纯黑" and Settings.load(home / "config.json").overlay_bg == "solid"
 
 
 def test_cloud_sets_bg_default_but_cannot_force(mw, monkeypatch):

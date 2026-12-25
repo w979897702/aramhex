@@ -27,16 +27,16 @@ class LiveSnapshot:
     ability_haste: float | None = None
     crit_chance: float | None = None
     enemy_scores: tuple[tuple[int, int] | None, ...] = ()
+    game_ended: bool = False
 
 
-def _result(events):
+def _end_state(events):
     rows = events.get("Events") if isinstance(events, dict) else None
     for event in reversed(rows if isinstance(rows, list) else ()):
         if isinstance(event, dict) and event.get("EventName") == "GameEnd":
             result = event.get("Result")
-            if result in ("Win", "Lose"):
-                return result
-    return "unknown"
+            return (result if result in ("Win", "Lose") else "unknown"), True
+    return "unknown", False
 
 
 def _enemies(players, mine):
@@ -183,9 +183,10 @@ def parse_live(data) -> LiveSnapshot | None:
             return None
         slots.append((slot, iid))
     enemies, scores = _enemies(players, mine)
+    result, ended = _end_state(data.get("events"))
     return LiveSnapshot(champ[:120], float(at), float(gold) if gold is not None else None, level, dead,
                         tuple(i for _, i in sorted(slots)), str(game.get("gameMode") or "")[:32],
-                        enemies, _result(data.get("events")), *_abilities(active), enemy_scores=scores)
+                        enemies, result, *_abilities(active), enemy_scores=scores, game_ended=ended)
 
 
 class LiveClientPoller:

@@ -17,7 +17,7 @@ def _bjt(value, fmt="%m-%d"):
 
 def data_status_html(d):
     if not d.get("dataset"):
-        parts = ["没有统计数据"]
+        parts = ["统计数据加载中…" if d.get("defer_dataset") else "没有统计数据"]
     else:
         parts = ([d["dataset_mode_label"]] if d.get("dataset_mode_label") else []) + [f"{d.get('dataset_patch')} 版本"]
         matches = d.get("dataset_matches")

@@ -141,5 +141,12 @@ class ItemSetSync:
         # 清除是用户显式操作，不受读取开关限制。先撤销当前轮次的后台写入资格。
         with self._lock:
             self._reset_item_sets()
+            # 挂起期间主动清除的方案，重连时也不能重新判为已覆盖。
+            saved = getattr(self, "_suspended", None)
+            if saved:
+                saved.imported_playstyles, saved.imported_blocks = None, {}
+                for key in tuple(saved.selection):
+                    if key.startswith(("imported_", "item_set_")):
+                        del saved.selection[key]
             self._item_set_suppressed = bool(self.state.get("champ_select") or self._lcu_session or self._launch_hero)
         return self._submit_item_set_action(lcu.remove_item_sets, on_done)

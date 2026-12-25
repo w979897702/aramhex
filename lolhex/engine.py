@@ -16,6 +16,7 @@ import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, contextmanager
+from dataclasses import dataclass
 from functools import cached_property
 import logging
 import random
@@ -46,6 +47,8 @@ log = logging.getLogger(__name__)
 # 不低于 scan_interval_ms，不超过 AUTO_IDLE_MAX_MS。出现海克斯后照旧按 scan_interval_ms 快扫。
 # 9800X3D 实测每次约 51 毫秒 → 约 0.3 秒，和以前一样；慢 3 倍的电脑约 0.75 秒。
 AUTO_IDLE_MAX_MS = 1200
+RECONNECT_SECONDS = 120.
+RECONNECT_CLOCK_SLOP = 5.
 # 选英雄卡称号条整条文字检测的放大倍数上限（RapidOCR 默认把短边放大到 736，约 90 像素高的条要放大八倍）。
 # RapidOCR 检测前会先给小图四周补边，补完的短边已经超过这个上限，所以实际按原尺寸检测。
 # 1.3.1 复核：以前写 2.0，实测 720p–1440p 也都没放大，各语言称号条照样认得出，改成 1.0 让写的和做的一致
@@ -150,6 +153,17 @@ def _unread(offer: dict, i: int) -> str:
     return f"未识别「{text}」" if text else "未识别"
 
 
+@dataclass
+class _SuspendedGame:
+    until: float
+    match: MatchSession
+    last_game: tuple
+    selection: dict
+    manual_hero: bool
+    imported_playstyles: object
+    imported_blocks: dict
+
+
 class Engine(ItemSetSync):
     def __init__(self, settings: Settings, home: Path | None = None, store: DataStore | None = None,
                  *, defer_dataset=False):
@@ -157,6 +171,7 @@ class Engine(ItemSetSync):
         self.home = home or app_home()
         self.history = History(self.home)
         self._last_game = None
+        self._suspended = None
         self._game_recorded = False
         if store is not None:
             self.store = store
@@ -179,6 +194,7 @@ class Engine(ItemSetSync):
         self._data_wake = threading.Event()  # 对局结束时叫醒数据线程：对局中推迟的数据更新马上补上
         if hasattr(self.store, "hold"):
             self.store.hold = lambda: (self.state["phase"] == "ingame"
+                                       or self._suspended is not None
                                        or bool(self.state.get("champ_select")))
         self._rescan = threading.Event()
         self._hot_wake = False
@@ -242,6 +258,10 @@ class Engine(ItemSetSync):
     def stop(self) -> None:
         self._running = False
         self._stop.set()
+        with self._lock:
+            record = self._settle_suspended()
+        if record:
+            self.history.append(*record)
         self._data_wake.set()
         self._item_set_pool.shutdown(wait=False, cancel_futures=True)
         if getattr(self.store, "playstyles", None):
@@ -256,7 +276,7 @@ class Engine(ItemSetSync):
         self._last_game = None
         self._game_recorded = False
         self.state.update(match=self._match.snapshot, live_hero_id=None, shop_open=False, offer_visible=False, shard_screen=None,
-                          previous_choices=(), dismissed_counters=())
+                          previous_choices=(), dismissed_counters=(), full_assist_session=None)
         self._lcu = None
 
     def _poll_context(self, phase):
@@ -284,12 +304,18 @@ class Engine(ItemSetSync):
     def local_settings_changed(self):
         with self._lock:
             self._poll_revision += 1
+            if self.settings.overlay_assist_mode != "smart":
+                self.state["full_assist_session"] = None
             if not self.settings.shop_auto_show or self.settings.overlay_assist_mode == "manual":
                 self._shop = ShopDetector()
                 self.state["shop_open"] = False
-            if not self.settings.match_data_enabled and self.state["phase"] == "ingame":
+            if not self.settings.match_data_enabled:
+                if self._suspended:
+                    self._suspended = None
+                    self._data_wake.set()
                 self._last_game = None
-                self.state["match"] = self._match.update(self._match.session_id, None, {}, disabled=True)
+                if self.state["phase"] == "ingame":
+                    self.state["match"] = self._match.update(self._match.session_id, None, {}, disabled=True)
             if not self.settings.client_data_enabled:
                 self._lcu = None
                 self.state["lcu_status"] = "disabled"
@@ -297,13 +323,57 @@ class Engine(ItemSetSync):
             elif self.state.get("lcu_status") == "disabled":
                 self.state["lcu_status"] = "not_running"
 
+    @staticmethod
+    def _history_row(last_game, match):
+        hero, style, items, duration, result = last_game
+        return hero, style, match.snapshot.picked_augments, items, duration, result
+
     def _finish_history(self):
         # 在换局重置前取出最后一帧；不把敌方摘要或完整快照交给磁盘层。
         if not self._last_game or self._game_recorded or self.state.get("target_mode") is not True:
             return None
         self._game_recorded = True
-        hero, style, items, duration, result = self._last_game
-        return hero, style, self._match.snapshot.picked_augments, items, duration, result
+        return self._history_row(self._last_game, self._match)
+
+    def _suspend_game(self):
+        # 局中不轮询 LCU，缓存的阶段可能还停在选人。先隔离旧局，等新的本机信号。
+        keys = ("hero_id", "hero_source", "selected_style", "manual_lock", "dismissed_counters",
+                "target_mode", "previous_choices", "imported_hero_id", "imported_style_keys",
+                "imported_set_count", "imported_styles", "item_set_status", "item_set_ok")
+        self._suspended = _SuspendedGame(
+            time.monotonic() + RECONNECT_SECONDS, self._match, self._last_game,
+            {k: self.state[k] for k in keys if k in self.state}, self._manual_hero,
+            self._imported_playstyles, self._imported_blocks)
+        self._poll_revision += 1  # 即使恢复原会话，也拒绝窗口消失前在途的旧回包。
+
+    def _settle_suspended(self):
+        saved, self._suspended = self._suspended, None
+        if saved:
+            self._data_wake.set()
+            return self._history_row(saved.last_game, saved.match)
+
+    def _check_reconnect(self, sample, hid):
+        saved = self._suspended
+        if not saved:
+            return
+        if time.monotonic() >= saved.until:
+            return self._settle_suspended()
+        if not sample or not hid:
+            return
+        old_hero, _, _, duration, _ = saved.last_game
+        if (hid != old_hero or sample.game_time + RECONNECT_CLOCK_SLOP < duration
+                or lcu.target_mode(sample.game_mode) is False):
+            return self._settle_suspended()
+        self._suspended = None
+        for aid in self._match.snapshot.picked_augments:
+            saved.match.confirm_augment(aid)
+        self._match, self._last_game = saved.match, saved.last_game
+        self._manual_hero = saved.manual_hero
+        self._imported_playstyles, self._imported_blocks = saved.imported_playstyles, saved.imported_blocks
+        self.state.update(saved.selection)
+        # 重连首帧重新建立连续观测基线，避免把断线前的死亡当作刚刚复活。
+        self._match.update(self._match.session_id, None, {}, disabled=True)
+        self.state["match"] = self._match.snapshot
 
     def _publish_live(self, epoch, sample):
         record = None
@@ -313,11 +383,15 @@ class Engine(ItemSetSync):
         with self._lock:
             if epoch is None or epoch != self._poll_context("ingame"):
                 return
+            previous_match = self._match
+            prior = self._check_reconnect(sample, hid)
+            restored = previous_match is not self._match
             if hid:
                 self._live_hero = hid
             if hid and not self._manual_hero:
                 changed = self.state["hero_id"] != hid
                 self._set(hero_id=hid, hero_source="liveclient", hero_candidates=[])
+            refresh_hero = self.state["hero_id"] if restored or changed else None
             styles = self._current_playstyles()
             self.state["live_hero_id"] = hid
             last_hot = self._match.hot_scan_until
@@ -326,20 +400,21 @@ class Engine(ItemSetSync):
             target = lcu.target_mode(self.state["match"].game_mode)
             if target is not None and self.state["target_mode"] != target:
                 self._set_mode(target)
-            if self._match.hot_scan_until > last_hot and self._mode_allowed() and not self._rescan.is_set():
-                self._hot_wake = True
-                self._rescan.set()
+            if self._match.hot_scan_until > last_hot and self._mode_allowed():
+                self._wake_titles()
             if self.state["target_mode"] is not True:
                 self._last_game = None
             elif sample and hid and not self._game_recorded:
                 style = styles.select(self.state.get("selected_style")).name if styles and styles.hero_id == hid else ""
                 self._last_game = hid, style, sample.items, sample.game_time, sample.result
-                if sample.result != "unknown":
+                if sample.result != "unknown" or sample.game_ended:
                     record = self._finish_history()
+        if prior:
+            self.history.append(*prior)
         if record:
             self.history.append(*record)
-        if changed:
-            self._prefetch_hero(hid)
+        if refresh_hero:
+            self._prefetch_hero(refresh_hero)
 
     def _merge_lcu(self, screen):
         """接口提供英雄编号，截图提供已对齐的头像坐标，不按列表下标猜测位置。"""
@@ -362,6 +437,18 @@ class Engine(ItemSetSync):
 
     def _publish_lcu(self, epoch, selection, status=None):
         changed = None
+        # None 表示接口不可用，和客户端明确返回的字符串阶段「None」不同。
+        if getattr(self, "_suspended", None):
+            with self._lock:
+                if epoch is None or epoch != self._poll_context("client"):
+                    return
+                waiting = selection is None or (isinstance(selection, lcu.LcuPhase)
+                                                and selection.phase in ("InProgress", "Reconnect"))
+                record = None
+                if self._suspended and (not waiting or time.monotonic() >= self._suspended.until):
+                    record = self._settle_suspended()
+            if record:
+                self.history.append(*record)
         with self._lock:
             if epoch is None or epoch != self._poll_context("client"):
                 return
@@ -418,13 +505,31 @@ class Engine(ItemSetSync):
     def _shop_step(self, rect, now, visible):
         if self.state["phase"] != "ingame" or not self._mode_allowed():
             return
-        detector = self._shop
+        with self._lock:
+            hid = self.state.get("hero_id")
+            if (self.settings.overlay_assist_mode == "smart" and hid and hid == self.state.get("imported_hero_id")
+                    and self.state.get("full_assist_session") != self._match.session_id):
+                styles = self._current_playstyles(hid) or self._imported_playstyles
+                if styles and styles.select(self.state.get("selected_style")).key in self._covered_keys(
+                        hid, styles, self._imported_playstyles, self._imported_blocks):
+                    if self.state["shop_open"] or self._shop.open:
+                        self._shop = ShopDetector()
+                    self.state["shop_open"] = False
+                    return
+            detector = self._shop
         enabled = self.settings.shop_auto_show and self.settings.overlay_assist_mode != "manual"
         opened = detector.scan(rect, now, enabled=enabled,
                                offer=visible or bool(self.state.get("offer")))
         with self._lock:
             if detector is self._shop and self.state["phase"] == "ingame":
                 self.state["shop_open"] = opened and enabled
+
+    @staticmethod
+    def _covered_keys(hid, styles, original, written):
+        if styles is original:
+            return written.keys()
+        current = block_fingerprints(hid, styles)
+        return {k for k in written if current.get(k) == written[k]}
 
     def cloud_changed(self) -> None:
         """收到云控后让后台重算资料到期时间，不能继续等待旧的长间隔。"""
@@ -440,7 +545,9 @@ class Engine(ItemSetSync):
                 if "slots" in s["offer"]:
                     s["offer"]["slots"] = list(s["offer"]["slots"])
             s["mode_allowed"] = self._mode_allowed()
-            s["launching"] = getattr(self, "_launch_until", 0) > time.monotonic() and self.state["phase"] != "ingame"
+            s["launching"] = (self.state["phase"] != "ingame" and
+                              (getattr(self, "_launch_until", 0) > time.monotonic()
+                               or bool(getattr(self, "_suspended", None))))
             s["hero_manual"] = getattr(self, "_manual_hero", False)
             if not self.settings.client_data_enabled:
                 s["lcu_status"] = "disabled"
@@ -497,8 +604,7 @@ class Engine(ItemSetSync):
                      suggested_detail=match.suggested_detail)
         covered = set()
         if same and styles:
-            current = written if styles is original else block_fingerprints(s["hero_id"], styles)
-            covered = {k for k in written if current.get(k) == written[k]}
+            covered = self._covered_keys(s["hero_id"], styles, original, written)
         names = s["imported_styles"]
         if not self.settings.show_winrate:
             # 商店标题包含流派胜率，简栏只显示方案名，不改动实际写入的标题。
@@ -595,8 +701,14 @@ class Engine(ItemSetSync):
         record = None
         with self._lock:
             phase_changed = "phase" in kw and self.state.get("phase") != kw["phase"]
+            if "phase" in kw and getattr(self, "_suspended", None) and time.monotonic() >= self._suspended.until:
+                record = self._settle_suspended()
             if phase_changed and self.state.get("phase") == "ingame" and getattr(self, "_last_game", None):
-                record = self._finish_history()
+                if (not self._game_recorded and self.state.get("target_mode") is True
+                        and not self._stop.is_set()):
+                    self._suspend_game()
+                else:
+                    record = self._finish_history() or record
             if phase_changed and kw["phase"] == "ingame":
                 self.state.update(preview_hero_id=None, preview_style=None)
                 if self.state.get("hero_source") == "preview":
@@ -609,7 +721,14 @@ class Engine(ItemSetSync):
                 if hasattr(self, "_match") and self.state.get("phase") == "ingame":
                     self.state["match"] = self._match.hero_changed()
             if hasattr(self, "_match") and phase_changed:
-                self._reset_match()
+                leaving = self.state["phase"] == "ingame"
+                if leaving and (kw.get("game_window") is False or self._last_game):
+                    # 确认窗口消失或有真实对局记录时才清身份，单独切换阶段仍保留已选英雄。
+                    self._clear_selection()
+                else:
+                    self._reset_match()
+                    if leaving:
+                        self._reset_item_sets()
                 self._lcu_session = ""
                 self._live_hero = None
                 if kw["phase"] is None:
@@ -621,8 +740,6 @@ class Engine(ItemSetSync):
                 if kw["phase"] == "ingame":
                     if not self._launch_until:
                         self._item_set_ticket = object()
-                elif self.state["phase"] == "ingame":
-                    self._reset_item_sets()
             self.state.update(kw)
         if record:
             self.history.append(*record)
@@ -738,6 +855,12 @@ class Engine(ItemSetSync):
             if self._detector:
                 self._detector._last_fp = None
             self._hot_wake = False
+            self._rescan.set()
+
+    def _wake_titles(self):
+        """调用方持锁。仅唤醒标题条快扫，不覆盖待执行的手动重扫。"""
+        if not self._rescan.is_set():
+            self._hot_wake = True
             self._rescan.set()
 
     def _take_rescan(self):
@@ -933,14 +1056,20 @@ class Engine(ItemSetSync):
     # ---------- 窗口状态与英雄识别 ----------
 
     def _observer_loop(self) -> None:
+        from .vision import capture
         while not self._stop.is_set():
             interval = 3.0
+            was_client = self.state["phase"] == "client"
             try:
                 interval = self._observe_once()
                 self._item_set_tick()
             except Exception:
                 log.exception("状态读取异常")
+            finally:
+                if was_client and self.state["phase"] != "client":
+                    capture.release()
             self._stop.wait(interval)
+        capture.release()
 
     def _observe_once(self) -> float:
         game = win.find_game_window()
@@ -950,12 +1079,17 @@ class Engine(ItemSetSync):
         self._set(phase=phase, game_window=bool(game), client_window=bool(client))
 
         if prev == "ingame" and phase != "ingame":
-            self._on_game_end()
+            self._on_game_end(selection_cleared=True)
         if phase != "client" and self.state["champ_select"]:
             self._set(champ_select=None)
 
         if phase == "ingame":
             return 2.0
+        if (phase == "client" and self.state.get("lcu_status") == "connected"
+                and self.state.get("lcu_phase") not in ("", "ChampSelect", "ReadyCheck")):
+            from .vision import capture
+            capture.release()
+            return 1.0
         if phase == "client" and self._mode_allowed() and win.is_foreground(client):
             self._champ_select_scan(client)
             # 画面没变的位置直接复用上次结果，所以可以扫得很勤
@@ -1000,6 +1134,9 @@ class Engine(ItemSetSync):
                 if cs:
                     self.state["champ_select"] = self._merge_lcu(cs)
                 return
+            record = self._settle_suspended() if cs and getattr(self, "_suspended", None) else None
+        if record:
+            self.history.append(*record)
         now = time.monotonic()
         if cs is False:
             if self._cs_gone_since is None and self._cs_last_seen:
@@ -1138,12 +1275,16 @@ class Engine(ItemSetSync):
                               preview_hero_id=None, preview_style=None,
                               offer=None, evaluation=None)
 
-    def _on_game_end(self) -> None:
-        self._clear_selection()
+    def _on_game_end(self, *, selection_cleared=False) -> None:
+        if not selection_cleared:
+            self._clear_selection()
         self.state["vision"]["blank"] = None
         if self._detector is not None:
             self._detector.clear_tracking()
         self._cs_memo = None  # 选人缓存按截图尺寸分开存；改过窗口大小的旧尺寸不留到下一局
+        if getattr(self, "_suspended", None):
+            log.info("游戏窗口关闭，等待重连或结算")
+            return
         log.info("对局结束")
         from .diagnostics import resource_summary
         log.info("运行资源：%s", resource_summary())
@@ -1166,7 +1307,8 @@ class Engine(ItemSetSync):
                     return
                 try:
                     if self._mode_allowed():
-                        picker.poll(self.state, self._scan_epoch, self._detector)
+                        if picker.poll(self.state, self._scan_epoch, self._detector):
+                            self._wake_titles()
                     else:
                         picker.cancel()
                 except (OSError, AttributeError, ValueError):
@@ -1640,9 +1782,9 @@ class Engine(ItemSetSync):
                     if (self.state["phase"] == "ingame" and self._mode_allowed()
                             and (not context or context[0] == getattr(self, "_scan_epoch", 0))):
                         self.state["shard_screen"] = shards
-                        # 若首张空画面已截取，OCR 计算期间新出现的按下不能算上一轮选卡。
+                        # 允许截帧与轮询相差约两帧，排除在空画面 OCR 期间明显晚到的点击。
                         candidate = self._picker.candidate
-                        if invalid_pick or (not offer and candidate and candidate[2] > frame_at):
+                        if invalid_pick or (not offer and candidate and candidate[2] > frame_at + .03):
                             self._picker.cancel()
             if offer is not None:
                 offer = replace(offer, trace={"scan": sequence, "path": "full" if full else "strip",
@@ -1728,10 +1870,9 @@ class Engine(ItemSetSync):
                     or (context and context[0] != getattr(self, "_scan_epoch", 0))):
                 return
             before = tuple(current.get("pending_columns") or (False,) * len(current["slots"]))
-            if any(pending):
-                self._picker.cancel()
             if len(pending) != len(before):
                 return  # 三选一和四选一之间切换：列号对不上，不按列遮
+            self._picker.mask(pending)
             masked = tuple(a or b for a, b in zip(before, pending))
             if tuple(before) != masked:
                 self._evaluation_revision += 1  # 在途重算不能把旧可见状态带回来。
@@ -1776,11 +1917,12 @@ class Engine(ItemSetSync):
                             pending_columns=offer.pending_columns, _scan_context=context)
                 self._picker.show(prev)
                 return
-            self._picker.cancel()
             if prev and len(prev["slots"]) == len(slots):
                 # 新分数尚未算好也先隐藏已换卡列，另外两列继续画原来的完整结果。
                 self._mask_offer_columns([p or old != new for p, old, new in
                                           zip(offer.pending_columns, prev["slots"], slots)], context)
+            else:
+                self._picker.cancel()
             # 每列从什么时候开始没认出（浮窗前几秒写「识别中」，卡刚翻出来字没读全时不闪「未知」）
             now = time.monotonic()
             before = (prev or {}).get("unread_since") or [None] * len(slots)

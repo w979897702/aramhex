@@ -83,14 +83,26 @@ def fake_client(tmp_path, monkeypatch):
     return tmp_path / "lockfile", cmd
 
 
-def test_lockfile_first_and_no_fallback_for_invalid_content(fake_client):
+def test_lockfile_first_and_fallback_for_invalid_content(fake_client):
     lock, cmd = fake_client
     lock.write_bytes(b"LeagueClient:42:45678:mock:https")
     assert lcu.client_credentials().port == 45678
+    cmd.assert_not_called()
     for raw in (b"bad", b" \n", b"LeagueClient:43:45678:mock:https"):
         lock.write_bytes(raw)
-        assert lcu.client_credentials() is None
-    cmd.assert_not_called()
+        assert lcu.client_credentials().port == 8508
+    assert cmd.call_count == 3
+    cmd.side_effect = PermissionError
+    assert lcu.client_credentials() is None
+
+
+def test_lock_owner_and_fallback_both_denied(fake_client, monkeypatch):
+    lock, cmd = fake_client
+    lock.write_bytes(b"LeagueClient:43:45678:mock:https")
+    monkeypatch.setattr(lcu, "_image_path", Mock(side_effect=[lock.parent / "LeagueClientUx.exe", PermissionError]))
+    cmd.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        lcu.client_credentials()
 
 
 def test_reject_link_and_wrong_image(fake_client, monkeypatch):
@@ -145,6 +157,8 @@ def test_unreadable_regular_lockfile_fallback(fake_client, monkeypatch):
     assert lcu.client_credentials().port == 8508
     cmd.return_value = None
     poll = lcu.LcuPoller(lambda: 1, lambda *_: None, Event())
+    assert poll.read() is None and poll.status == "api_error"
+    cmd.side_effect = PermissionError
     assert poll.read() is None and poll.status == "permission_denied"
 
 

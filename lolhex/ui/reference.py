@@ -1,12 +1,14 @@
 """按需渲染本地梯度、海克斯说明和个人复盘，不请求额外接口。"""
+from collections import ChainMap
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
+                               QLineEdit, QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget, QTextBrowser)
 
 from .. import history, recommend
+from ..data.playstyles import item_metadata
 from ..engine import rank_grade
 
 ROLES = {"tank": "坦克", "fighter": "战士", "mage": "法师", "marksman": "射手",
@@ -31,20 +33,38 @@ def _table():
     return table
 
 
-def _fill(table, headers, rows):
+class _RankCell(QTableWidgetItem):
+    def __lt__(self, other):
+        return self.data(Qt.UserRole + 1) < other.data(Qt.UserRole + 1)
+
+
+def _fill(table, headers, rows, ranks=None):
     table.setUpdatesEnabled(False)
     try:
+        table.setSortingEnabled(False)
         table.clearContents()
         table.setColumnCount(len(headers))
         table.setHorizontalHeaderLabels(headers)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        header = table.horizontalHeader()
+        numeric = {"样本": "games", "胜率": "win", "全英雄胜率": "win", "排名 / 梯度": "rank"}
+        for c, name in enumerate(headers):
+            header.setSectionResizeMode(c, QHeaderView.Stretch if name in ("英雄", "定位", "海克斯", "流派")
+                                        else QHeaderView.ResizeToContents)
         table.setRowCount(len(rows))
         for r, (key, *values) in enumerate(rows):
             for c, value in enumerate(values):
-                cell = QTableWidgetItem(value)
+                if ranks is not None and headers[c] in numeric:
+                    cell = _RankCell(value)
+                    field = numeric[headers[c]]
+                    number = ranks.get(key, {}).get(field)
+                    cell.setData(Qt.UserRole + 1, number if number is not None else (10**6 if field == "rank" else -1))
+                else:
+                    cell = QTableWidgetItem(value)
                 cell.setData(Qt.UserRole, key)
                 cell.setToolTip(value)
                 table.setItem(r, c, cell)
+        if ranks is not None:
+            table.setSortingEnabled(True)
         if rows:
             table.selectRow(0)
         table.scrollToTop()
@@ -162,6 +182,8 @@ class ReferencePage(QWidget):
         self.detail.show()
 
     def _mode(self, index):
+        self.table.horizontalHeader().setSortIndicator(3 if index else 0,
+                                                        Qt.DescendingOrder if index else Qt.AscendingOrder)
         self.filter.blockSignals(True)
         self.filter.clear()
         self.filter.addItem("全部稀有度" if index else "全部定位", "")
@@ -189,7 +211,7 @@ class ReferencePage(QWidget):
         self.caption.setText(f"{len(rows)} 条 · {source} · {note}")
         headers = ["海克斯", "稀有度", "全英雄胜率", "样本"] if index else ["排名 / 梯度", "英雄", "定位", "胜率", "样本"]
         self.table.blockSignals(True)
-        _fill(self.table, headers, rows)
+        _fill(self.table, headers, rows, self.store.ranks.get("augments" if index else "heroes") or {})
         self.table.blockSignals(False)
         self._detail(0 if rows else -1)
 
@@ -227,6 +249,9 @@ class HistoryPage(QWidget):
         layout.addWidget(QLabel("仅保存在本机 · 最多 200 局 · 未知结果不计入胜率"))
 
     def _clear(self):
+        if QMessageBox.question(self, "清空记录", "确定清空全部本机对局记录？清空后无法恢复。",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         self.history.clear()
         self.refresh()
 
@@ -253,5 +278,6 @@ class HistoryPage(QWidget):
             return
         match = self.rows[row]
         picks = "、".join(recommend.augment_name(self.store, i) for i in match["augments"])
-        items = "、".join(self.store.items.get(str(i), {}).get("name") or str(i) for i in match["items"])
+        names = ChainMap(item_metadata(self.store), self.store.items)
+        items = "、".join(names.get(str(i), {}).get("name") or str(i) for i in match["items"])
         self.detail.setText("已选海克斯　" + (picks or "未记录") + "\n局末装备　" + (items or "无"))

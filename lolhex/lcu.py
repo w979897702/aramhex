@@ -193,10 +193,7 @@ def _credentials(path):
     if not 0 < int(port) <= 65535 or not 0 < int(pid) < 2**32:
         return None
     # 锁文件的服务进程必须仍在同一个游戏目录中，避免旧文件指向已被复用的端口。
-    try:
-        owner = _image_path(int(pid))
-    except PermissionError:
-        return None
+    owner = _image_path(int(pid))
     if not owner or owner.parent != path.parent or owner.name.lower() not in _CLIENT_IMAGES:
         return None
     return _local_auth(int(port), secret)
@@ -282,7 +279,7 @@ def parse_cmdline_credentials(cmdline: str) -> LcuCredentials | None:
 
 
 def client_credentials() -> LcuCredentials | None:
-    """只在当前客户端的普通锁文件缺失、空白或不可读取时尝试备用入口。"""
+    """仅为当前已核验的客户端尝试备用入口，拒绝链接及非普通锁文件。"""
     pid = _client_pid()
     if not pid:
         return None
@@ -290,6 +287,7 @@ def client_credentials() -> LcuCredentials | None:
     if not path or path.name.lower() not in _CLIENT_IMAGES:
         return None
     lock = path.parent / "lockfile"
+    readable = False
     try:
         info = lock.lstat()
     except FileNotFoundError:
@@ -300,17 +298,23 @@ def client_credentials() -> LcuCredentials | None:
             return None
         if info.st_size:
             try:
-                return _credentials(lock)
+                conn = _credentials(lock)
+                if conn:
+                    return conn
+                readable = True
+            except FileNotFoundError:
+                pass
             except OSError as exc:
                 # 共享冲突和读取权限不足时仍只使用已核验的当前窗口，不提升权限。
                 if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) not in (32, 33):
                     raise
-                alternate = _process_cmdline(pid)
-                result = parse_cmdline_credentials(alternate) if alternate else None
-                if not result:
-                    raise PermissionError from None
-                return result
-    cmd = _process_cmdline(pid)
+    try:
+        cmd = _process_cmdline(pid)
+    except PermissionError:
+        # 文件可读但内容失效时，不能将整条连接链路误报为权限不足。
+        if readable:
+            return None
+        raise
     return parse_cmdline_credentials(cmd) if cmd else None
 
 

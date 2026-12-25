@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from lolhex import cloud
-from lolhex.vision.detector import AugmentDetector, BAND, CARD_SPACING_H, DETECT_MAX_W
+from lolhex.vision.detector import AugmentDetector, _band, CARD_SPACING_H, DETECT_MAX_W
 from lolhex.vision.matcher import NameMatcher
 from lolhex.vision.ocr import TextLine
 
@@ -18,8 +18,8 @@ NAMES = {"0": "炽燃利息", "1": "虚幻武器", "2": "泰坦的坚决", "3": 
 
 def make(lines, path=None):
     """lines: [(名字, 卡心 x, OCR 置信度)]，都在同一行。"""
-    x0, y0 = int(BAND[0] * W), int(BAND[1] * H)
-    scale = min(1.0, DETECT_MAX_W / (int(BAND[2] * W) - x0))
+    x0, y0, x1, _ = _band(W, H)
+    scale = min(1.0, DETECT_MAX_W / (x1 - x0))
 
     class OCR:
         def detect(self, image):

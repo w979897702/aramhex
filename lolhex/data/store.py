@@ -63,24 +63,33 @@ BALANCE_LABELS = {
 }
 
 
+def _valid_cooldowns(spells):
+    if not isinstance(spells, dict) or not spells:
+        return False
+    for key, spell in spells.items():
+        if key not in ("Q", "W", "E", "R") or not isinstance(spell, dict):
+            return False
+        cd = spell.get("cd")
+        if (not isinstance(spell.get("ammo"), bool) or not isinstance(cd, list)
+                or not 1 <= len(cd) <= 6
+                or not all(type(x) in (int, float) and 0 <= x < 10**6 for x in cd)
+                or not any(cd)):
+            return False
+    return True
+
+
 def _spell_cooldowns():
     data = _read(SPELL_COOLDOWNS)
     heroes = data.get("heroes") if isinstance(data, dict) else None
     if not isinstance(heroes, dict):
         return {}
+    valid = {}
     for hid, spells in heroes.items():
-        if not hid.isdecimal() or not isinstance(spells, dict) or not spells:
-            return {}
-        for key, spell in spells.items():
-            if key not in ("Q", "W", "E", "R") or not isinstance(spell, dict):
-                return {}
-            cd = spell.get("cd")
-            if (not isinstance(spell.get("ammo"), bool) or not isinstance(cd, list)
-                    or len(cd) != (3 if key == "R" else 5)
-                    or not all(type(x) in (int, float) and 0 <= x < 10**6 for x in cd)
-                    or not any(cd)):
-                return {}
-    return heroes
+        if hid.isascii() and hid.isdecimal() and _valid_cooldowns(spells):
+            valid[hid] = spells
+        else:
+            log.warning("跳过异常技能冷却数据，英雄编号 %r", hid)
+    return valid
 
 
 def balance_badge(row):
@@ -158,9 +167,10 @@ class DataStore:
         self.spell_cooldowns = _spell_cooldowns()
         self.refresh_s = refresh_hours * 3600
         self._lock = threading.RLock()
-        cached = _read(self.root / "static.json")
-        self.static: dict = cached if _usable(cached) else bundled_static()
-        if self.static.get("bundled") and not managed:
+        if not managed:
+            cached = _read(self.root / "static.json")
+            self.static = cached if _usable(cached) else bundled_static()
+        if not managed and self.static.get("bundled"):
             log.info("没有官方资料缓存：先用内置的一份（%s 版本，%s），联网后换成最新的",
                      self.static.get("patch") or "?", self.static.get("generated") or "?")
         self.ranks: dict = {}

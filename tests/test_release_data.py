@@ -120,7 +120,9 @@ def data(tmp_path):
     def write(name, obj):
         (tmp_path / name).write_text(json.dumps(obj), encoding='utf-8')
 
-    write('static_bundled.json', {'patch': '16.22'})
+    write('static_bundled.json', {'patch': '16.22', 'heroes': {'17': {}}})
+    write('spell_cooldowns.json', {'heroes': {'17': {'Q': {'ammo': False, 'cd': [7] * 5}}}})
+    write('aram_balance.json', {'heroes': {'17': {'dmg_dealt': 0.95}}})
     write('hero_bundled.json', {'heroes': {'17': {'augments': [], 'partners': [], 'builds': {
         'core': [], 'shoes': [{'item': '3020'}], 'first': [], 'full': [], 'start': []}}}})
     write('bundled/latest.json', {'patch': '16.22', 'seq': 14})

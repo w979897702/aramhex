@@ -32,7 +32,7 @@ class BuildWidget(QWidget):
     style_changed = Signal(str)
     layout_changed = Signal()
 
-    def __init__(self, engine, compact=False):
+    def __init__(self, engine, compact=False, *, embedded=False):
         super().__init__()
         self.engine = engine
         self.compact = compact
@@ -118,7 +118,7 @@ class BuildWidget(QWidget):
         suggestion_row.addWidget(self.ignore)
         outer.addWidget(self.suggestion_row)
         self.content = self.scroll = None
-        if compact:
+        if compact and not embedded:
             self.scroll = QScrollArea()
             self.scroll.setWidgetResizable(True)
             self.scroll.setFrameShape(QFrame.NoFrame)
@@ -175,7 +175,7 @@ class BuildWidget(QWidget):
 
     def _sync_size(self):
         self.layout().activate()
-        if not self.compact and self.content:
+        if not self.scroll and self.content:
             # 主窗口由攻略页统一滚动，不能把多行装备压进剩余的可视高度。
             self.content.layout().activate()
             height = max(self.layout().minimumSize().height(), self.heightForWidth(self.width()))
@@ -185,7 +185,7 @@ class BuildWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not self.compact and event.oldSize().width() != event.size().width():
+        if not self.scroll and event.oldSize().width() != event.size().width():
             self._sync_size()
 
     def _ignore(self):
@@ -323,7 +323,7 @@ class BuildWidget(QWidget):
                 self._loop_live.setText(status)
                 self._loop_live.setVisible(bool(status))
                 self.content.layout().activate()
-                if self.compact:
+                if self.scroll:
                     self.fit_height(self._max_scroll_height)
         version = getattr(icons, "version", 0)
         if self._icon_version != version:
@@ -362,7 +362,7 @@ class BuildWidget(QWidget):
                 label.setToolTip(f'<table width="240"><tr><td>{tip}</td></tr></table>' if self.compact else tip)
             self._version = version  # 绘制途中如有后台下载完成，下一帧仍会补图。
 
-        if not self.compact or notice_changed:
+        if not self.scroll or notice_changed:
             self._sync_size()
         if notice_changed and self.compact:
             self.layout_changed.emit()
@@ -497,7 +497,7 @@ class BuildWidget(QWidget):
         layout.addStretch(1)
         layout.activate()
         content.setMinimumHeight(layout.minimumSize().height())
-        if self.compact:
+        if self.scroll:
             self.scroll.setWidget(content)
             self.fit_height(self._max_scroll_height)
         else:

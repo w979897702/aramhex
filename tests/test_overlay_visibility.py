@@ -356,7 +356,9 @@ def test_safe_mini_and_client_height(scene, monkeypatch):
     p.place(rect, in_client=True)
     scene.app.processEvents()
     assert p.edge.isHidden() and p.body_win.height() * 1.5 <= rect.height
-    assert p.info_scroll.verticalScrollBar().maximum() > 0
+    assert p.body_scroll.verticalScrollBar().maximum() > 0
+    assert p.build_widget.scroll is None and p.info.parent() is p.build_widget.parent()
+    assert not p.body_scroll.isAncestorOf(p.hero_label) and not p.body_scroll.isAncestorOf(p.bg_btn)
 
 
 def test_smart_prompt_and_manual_override(scene):

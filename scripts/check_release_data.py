@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -178,6 +179,38 @@ def approval_problems(data: Path = DATA) -> list[str]:
     return found
 
 
+def combat_problems(data: Path = DATA) -> list[str]:
+    """冷却表覆盖所有英雄，平衡表只收录有调整的英雄。"""
+    from lolhex.data.store import BALANCE_LABELS, _valid_cooldowns
+
+    def valid_balance(row):
+        return isinstance(row, dict) and bool(row) and all(
+            k in BALANCE_LABELS and type(v) in (float, int)
+            and (-100 <= v <= 100 if k == "ability_haste" else 0 < v <= 5) for k, v in row.items())
+
+    roster = _read(data / "static_bundled.json").get("heroes")
+    if not isinstance(roster, dict) or not roster:
+        return ["static_bundled.json 缺少英雄列表，无法核验冷却和平衡数据覆盖率"]
+    heroes = set(roster)
+    found = []
+    for filename, validate, minimum in (("spell_cooldowns.json", _valid_cooldowns, len(heroes)),
+                                        ("aram_balance.json", valid_balance, math.ceil(len(heroes) * 0.7))):
+        try:
+            blob = _read(data / filename)
+            rows = blob.get("heroes") if isinstance(blob, dict) else None
+        except (OSError, ValueError):
+            rows = None
+        if not isinstance(rows, dict):
+            found.append(f"{filename} 缺失或英雄表结构异常")
+            continue
+        if len(heroes.intersection(rows)) < minimum:
+            found.append(f"{filename} 覆盖不足，至少需要 {minimum} 位英雄")
+        for hid, row in rows.items():
+            if hid not in heroes or not validate(row):
+                found.append(f"{filename} 英雄 {hid} 编号或数据异常")
+    return found
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(description='发版前检查内置资料')
@@ -187,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'{data} 不是内置数据目录（没有 bundled/latest.json）', file=sys.stderr)
         return 1
     found = source_problems(data) + foreign_problems(data) + history_problems(data) + approval_problems(data)
+    found.extend(combat_problems(data))
     for line in found:
         print(line, file=sys.stderr)
     return 1 if found else 0

@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from lolhex.vision.detector import AugmentDetector, Calibration, BAND, DETECT_MAX_W
+from lolhex.vision.detector import AugmentDetector, Calibration, _band, DETECT_MAX_W
 from lolhex.vision.matcher import NameMatcher
 from lolhex.vision.ocr import TextLine
 
@@ -15,8 +15,8 @@ BAD_BOXES=[(.21689713541666666,.3851851851851852,.3844049479166667,.435185185185
 
 def detector_with_centers(centers,path=None):
     width,height=3840,2160
-    x0,y0=int(BAND[0]*width),int(BAND[1]*height)
-    scale=DETECT_MAX_W/(int(BAND[2]*width)-x0)
+    x0, y0, x1, _ = _band(width, height)
+    scale = DETECT_MAX_W / (x1 - x0)
     class OCR:
         def detect(self,image):
             return [TextLine(name,1,tuple(int(v*scale) for v in

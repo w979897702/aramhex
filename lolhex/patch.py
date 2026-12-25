@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -256,7 +257,11 @@ def fetch_manifest(version: str, sources=SOURCES, timeout: float = 15) -> tuple[
     errors = []
     github = _github_sources(version)
     accelerated = any(base not in github for base in sources)
+    failed_hosts = set()
     for base in sources:
+        host = urlsplit(base).netloc.lower()
+        if host in failed_hosts:
+            continue
         try:
             direct = base in github
             budget = min(timeout, 3) if direct and accelerated else timeout
@@ -266,6 +271,8 @@ def fetch_manifest(version: str, sources=SOURCES, timeout: float = 15) -> tuple[
             update_signatures.authenticate(r, url, cloud.get_update, budget, purpose="manifest", direct=direct)
             return check_manifest(r.json(), version), base
         except (requests.RequestException, ValueError, NeedFullInstall) as e:
+            if isinstance(e, (requests.Timeout, requests.ConnectionError)):
+                failed_hosts.add(host)
             errors.append(f"{base.split('/')[2]}：{e}")
     raise NeedFullInstall("拿不到更新清单：" + "；".join(errors))
 
@@ -1038,6 +1045,29 @@ def rollback_incomplete(root: Path | None = None) -> bool:
     return root is not None and (Path(root) / ROLLBACK_INCOMPLETE).exists()
 
 
+def needs_repair(root=None):
+    root = root or install_root()
+    return bool(root and (rollback_incomplete(root) or (
+        (root / SETUP_BACKUP / "backup.ok").is_file() and not any((root / mark).is_file() for mark in SETUP_RETIRED))))
+
+
+def cleanup_stages(root: Path):
+    """只在启动时清理本程序已遗留的暂存目录，保留任何可能用于恢复的内容。"""
+    def ordinary_dir(path):
+        info = path.lstat()
+        return stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+    cache = root / STAGE_ROOT
+    try:
+        if needs_repair(root) or not ordinary_dir(root) or not ordinary_dir(cache):
+            return
+        for p in cache.glob("p-*"):
+            if ordinary_dir(p):
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+
+
 def install_root() -> Path | None:
     """打包后的程序目录；源码运行时没有，不做增量更新。"""
     return program_dir() if getattr(sys, "frozen", False) else None
@@ -1065,35 +1095,54 @@ def rank_by_speed(sources: list[str], rel: str, sample: int = 256 * 1024, timeou
     但仍留在末尾兜底（前面的都下载失败时再试）；全都测出 0 时保持原来的顺序。
     要下载的不到 RANK_MIN_BYTES 时根本不测速（见 prepare）。under 是测速文件所在的子目录（整包是 "pack/"）。"""
     import time
-    from concurrent.futures import ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     timeout = min(3, timeout)
+    deadline = time.monotonic() + timeout
 
     def probe(base):
         start = time.monotonic()
+        if start >= deadline:
+            return 0.0
         got = 0
         try:
             with cloud.get_update(f"{base}/{under}{rel}", headers={"Range": f"bytes=0-{sample - 1}"},
-                                  timeout=timeout, stream=True) as r:
+                                  timeout=deadline - start, stream=True) as r:
                 if r.status_code not in (200, 206):
-                    return 0.0
+                    return None
                 for chunk in r.iter_content(32 * 1024):
                     got += len(chunk)
-                    if got >= sample or time.monotonic() - start > timeout:
+                    if got >= sample or time.monotonic() >= deadline:
                         break
-        except requests.RequestException:
+        except (requests.ConnectionError, requests.Timeout):
             return 0.0
-        return got / max(time.monotonic() - start, 1e-3)
+        except requests.RequestException:
+            return None
+        return got / max(time.monotonic() - start, 1e-3) if got else None
 
     if not sources:
         return []
-    pool = ThreadPoolExecutor(max_workers=len(sources))
+    groups = {}
+    for base in dict.fromkeys(sources):
+        groups.setdefault(urlsplit(base).netloc.lower() or base, []).append(base)
+    measured = {}
+    pool = ThreadPoolExecutor(max_workers=len(groups))
     try:
-        jobs = [pool.submit(probe, base) for base in sources]
-        done, _ = wait(jobs, timeout=timeout)
-        speeds = [job.result() if job in done else 0.0 for job in jobs]
+        # 同一主机串行试探。只有路径失效才换下一条，连接失败或已测到速度就停止。
+        jobs = {pool.submit(probe, group[0]): group for group in groups.values()}
+        while jobs and (remaining := deadline - time.monotonic()) > 0:
+            done, _ = wait(jobs, timeout=remaining, return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for job in done:
+                group, speed = jobs.pop(job), job.result()
+                if speed is not None:
+                    measured.update(dict.fromkeys(group, speed))
+                elif len(group) > 1 and time.monotonic() < deadline:
+                    jobs[pool.submit(probe, group[1])] = group[1:]
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    speeds = [measured.get(base, 0.0) for base in sources]
     order = sorted(range(len(sources)), key=lambda i: -speeds[i])
     best = speeds[order[0]] if order else 0.0
     mine = [i for i in order if sources[i] in set(prefer)]

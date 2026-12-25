@@ -80,6 +80,7 @@ def test_update_visible_without_scrolling(mw, monkeypatch, size):
 
 def test_default_window_shows_every_setting_without_scrolling(mw):
     """1.1.7：默认窗口大小下设置页一屏放下，不用滚动就能看到最后一项（没有保存按钮，改了就生效）。"""
+    mw.hotkey_mode.setCurrentIndex(mw.hotkey_mode.findData("alt"))
     mw.resize(700, 820)
     mw.status.setText("<b>状态：</b>客户端<br><b>海克斯识别：</b>待机<br><b>数据：</b>全体 · 16.22 版本")
     mw.tabs.setCurrentIndex(2)
@@ -90,8 +91,27 @@ def test_default_window_shows_every_setting_without_scrolling(mw):
     assert not mw.centralWidget().horizontalScrollBar().maximum()
     assert not mw.centralWidget().verticalScrollBar().maximum()
     assert mw.set_update_mirror.mapTo(mw, QPoint(0, mw.set_update_mirror.height())).y() < mw.about_label.mapTo(mw, QPoint()).y()
-    for widget in (mw.set_assist_mode, mw.set_update_mirror, mw.set_lang, mw.corner_hint, mw.set_badge, mw.badge_preview, mw.set_usage, mw.btn_check):
+    for widget in (mw.set_assist_mode, mw.set_update_mirror, mw.set_lang, mw.corner_hint, mw.set_badge,
+                   mw.badge_preview, mw.set_usage, mw.btn_check, mw.hotkey_status, mw.set_bg):
         fully_visible(widget)
+    mw.set_update_mirror.setCurrentIndex(mw.set_update_mirror.findData("custom"))
+    mw.set_update_mirror_custom.setText("http://bad.example/")
+    mw.set_update_mirror_custom.editingFinished.emit()
+    settle()
+    fully_visible(mw.mirror_error)
+    fully_visible(mw.set_update_mirror_custom)
+    assert mw.set_update_mirror_custom.width() >= 120
+    assert form.horizontalScrollBar().maximum() == form.verticalScrollBar().maximum() == 0
+
+
+def test_dismiss_welcome_persists(mw):
+    from lolhex.config import Settings
+    mw.engine.settings.seen_welcome = False
+    mw.refresh()
+    assert any("单按 Alt" in label.text() for label in mw.welcome.findChildren(QtWidgets.QLabel))
+    mw.dismiss_welcome.click()
+    mw.refresh()
+    assert mw.welcome.isHidden() and Settings.load().seen_welcome
 
 
 def test_local_diagnostics_controls_and_redaction(mw, tmp_path, monkeypatch):
@@ -229,6 +249,9 @@ def test_local_options_persist_and_clear_data(mw):
 
 def test_onboarding_offer_and_search(mw, monkeypatch):
     monkeypatch.setattr(mw.engine, "_prefetch_hero", lambda hid: None)
+    assert mw.welcome.isHidden()
+    mw.engine.settings.seen_welcome = False
+    mw.refresh()
     assert mw.welcome.isVisible() and mw.status.wordWrap()
     mw.search.setText("没有这位英雄xyz")
     mw._search_pick()

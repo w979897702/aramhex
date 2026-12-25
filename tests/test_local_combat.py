@@ -183,6 +183,7 @@ def test_fractional_crit_evidence_survives_reconnect_but_not_next_game(mw, monke
     e._set(preview_hero_id="1")
     assert not e.snapshot()["fractional_crit_seen"]
     e._set(phase="client")
+    e._publish_lcu(e._poll_context("client"), False)
     e._set(phase="ingame", hero_id="17")
     e._publish_live(e._poll_context("ingame"), replace(LIVE, items=(), crit_chance=1.))
     assert not e.snapshot()["match"].fractional_crit_seen
@@ -246,6 +247,7 @@ def test_dismiss_counter_by_hero_and_category_across_kills_and_purchases(engine)
     assert comp.counter_key("回复较多 · 重伤") == "heal"
     assert comp.counter_key("多坦克或心之钢 · 切坦、对应穿透") == "tank"
     engine._set(phase="client")
+    engine._publish_lcu(engine._poll_context("client"), False)
     engine._set(phase="ingame")
     engine._publish_live(engine._poll_context("ingame"), sample)
     assert engine.snapshot()["counter_hints"] == snap["counter_hints"]

@@ -11,6 +11,12 @@ from lolhex.ui import mainwindow  # noqa: E402
 from lolhex.ui.mainwindow import MainWindow  # noqa: E402
 
 
+@pytest.fixture(scope="module", autouse=True)
+def app():
+    """独立运行本文件时，托盘图标也需要 Qt 应用实例。"""
+    return mainwindow.QApplication.instance() or mainwindow.QApplication([])
+
+
 class FakeSignal:
     def __init__(self):
         self.slots = []

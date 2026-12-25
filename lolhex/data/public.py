@@ -356,11 +356,12 @@ def unpack(blob: bytes) -> dict[str, bytes]:
     return out
 
 
-def _fetch_file(url: str, timeout: float, on_bytes, maximum: int | None = None) -> bytes:
+def _fetch_file(url: str, timeout: float, on_bytes, maximum: int | None = None, *, session=None) -> bytes:
     if official.is_resource(url):
         kind, name = official.split(url)
         return official.download(kind, name, cloud.sites(), on_bytes, maximum)
-    return http.fetch(url, timeout=timeout, headers=cloud.headers(), on_bytes=on_bytes)
+    return http.fetch(url, timeout=timeout, headers=cloud.headers(), on_bytes=on_bytes,
+                      request=session.get if session else None, retries=1 if session else 0)
 
 
 def _line_name(base: str) -> str:
@@ -388,11 +389,13 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
         if progress:
             progress(done[0], total)
     files = None
-    try:
-        files = unpack(_fetch_file(f"{base_url}/{path}.pack.xz", timeout, lambda n: progress and progress(0, 0)))
-        log.info("统计数据用压缩包下载：%s", base_url)
-    except Exception as e:
-        log.debug("没有可用的压缩包（%s），逐个文件下载", e)
+    if not base_url.rstrip("/").endswith(RAW_BASE):
+        try:
+            files = unpack(_fetch_file(f"{base_url}/{path}.pack.xz", timeout, lambda n: progress and progress(0, 0)))
+            log.info("统计数据用压缩包下载：%s", base_url)
+        except Exception as e:
+            log.debug("没有可用的压缩包（%s），逐个文件下载", e)
+    session = cloud.update_session()
     try:
         for name, f in manifest["files"].items():
             body = files.get(name) if files else None
@@ -401,7 +404,7 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
                     log.info("压缩包里的 %s 对不上，改为逐个文件下载", name)
                     files = None
                 body = _fetch_file(f"{base_url}/{path}/{name}", timeout, on_bytes,
-                                   f["size"] if type(f.get("size")) is int else None)
+                                   f["size"] if type(f.get("size")) is int else None, session=session)
             if hashlib.sha256(body).hexdigest() != f["sha256"] or ("size" in f and len(body) != f["size"]):
                 raise DatasetError(f"{name} 校验不对（下载不完整或文件被改过）")
             out = _dataset_file(tmp, name)
@@ -423,6 +426,8 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    finally:
+        session.close()
 
 
 class PublicStore(DataStore):
@@ -1051,6 +1056,6 @@ class PublicStore(DataStore):
                  dataset_mode=ds.mode if ds else None,
                  dataset_mode_label=(ds.mode_label or ds.mode) if ds and ds.mode != "normal" else None,
                  event_label=(self.event or {}).get("label"), event_fallback=self.event_fallback,
-                 data_updated_at=self.data_updated_at, sync_error=self.sync_error,
+                 data_updated_at=self.data_updated_at, sync_error=self.sync_error, defer_dataset=self.defer_dataset,
                  data_progress=self.sync_progress, data_note=self.data_note, data_offer=self.data_offer)
         return s

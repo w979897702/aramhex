@@ -116,12 +116,12 @@ def test_unknown_layout_missing_card_or_invalid_box_has_no_priority(boxes):
 
 
 def test_real_detector_only_early_accepts_three_distinct_strong_names():
-    from lolhex.vision.detector import AugmentDetector, BAND, DETECT_MAX_W
+    from lolhex.vision.detector import AugmentDetector, _band, DETECT_MAX_W
     from lolhex.vision.matcher import NameMatcher
     from lolhex.vision.ocr import TextLine
     W,H=1920,1080
-    x0,y0=int(BAND[0]*W),int(BAND[1]*H)
-    scale=min(1,DETECT_MAX_W/(int(BAND[2]*W)-x0))
+    x0, y0, x1, _ = _band(W, H)
+    scale = min(1, DETECT_MAX_W / (x1 - x0))
     names=['甲甲','乙乙','丙丙']
     lines=[TextLine(text,.99,tuple(int(v*scale) for v in (cx-35-x0,430-y0,cx+35-x0,455-y0)))
            for cx,text in zip([590,960,1330],names)]

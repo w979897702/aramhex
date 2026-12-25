@@ -1,6 +1,8 @@
 """商店标题栏小范围检测，使用已有识别线程和物理像素坐标。"""
 from __future__ import annotations
 
+from functools import cache
+
 import numpy as np
 
 from . import capture, window
@@ -23,6 +25,18 @@ def covered(roi, masks):
     return area > roi.width * roi.height * .25
 
 
+@cache
+def _cross_templates():
+    import cv2
+    templates = []
+    for size in (10, 14, 18):
+        cross = np.zeros((size, size), np.uint8)
+        cv2.line(cross, (0, 0), (size-1, size-1), 1, 1 if size == 10 else 2)
+        cv2.line(cross, (size-1, 0), (0, size-1), 1, 1 if size == 10 else 2)
+        templates.append(cross)
+    return tuple(templates)
+
+
 def anchors(image, *, close_masked=False, already_open=False):
     """深色页签栏上的金色文字与同一高度的关闭叉，两个条件都需要满足。"""
     import cv2
@@ -43,10 +57,8 @@ def anchors(image, *, close_masked=False, already_open=False):
         return sum(np.count_nonzero(group) >= 14 for group in np.array_split(tabs, 5, axis=1)) >= 2
 
     # 允许不同界面缩放，按模板相似度寻找右上角叉形。
-    for size in (10, 14, 18):
-        cross = np.zeros((size, size), np.uint8)
-        cv2.line(cross, (0, 0), (size-1, size-1), 1, 1 if size == 10 else 2)
-        cv2.line(cross, (size-1, 0), (0, size-1), 1, 1 if size == 10 else 2)
+    for cross in _cross_templates():
+        size = len(cross)
         scores = cv2.matchTemplate(bright[:, 735:], cross, cv2.TM_CCOEFF_NORMED)
         _, score, _, (_, y) = cv2.minMaxLoc(scores)
         if score < .60:

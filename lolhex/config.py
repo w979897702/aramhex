@@ -442,7 +442,7 @@ class Settings:
             # 能从原文里找到 "send_usage": true/false 就照它的
             m = re.search(rb'"send_usage"\s*:\s*(true|false)', raw)
             s.send_usage = bool(m) and m.group(1) == b"true"
-            s.seen_welcome = True  # 不是新装，别再弹欢迎框
+            s.seen_welcome = True  # 已有安装，配置损坏时不重复展示新手引导
             backup = path.with_name(path.name + ".broken")
             if backup.exists():  # 以前也坏过：不覆盖上一次的备份
                 backup = path.with_name(f"{path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}")

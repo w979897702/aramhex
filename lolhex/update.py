@@ -19,6 +19,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -207,14 +208,14 @@ def _metadata(url, prefix, timeout, *, purpose, advertised=None):
 
 
 def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: UpdateMirror = "",
-                   *, listed=True) -> str | None:
+                   *, listed=True, routes=None, failed=None) -> str | None:
     sums = next((a for a in assets if a.get("name") == SUMS), None)
     if not sums:
         return None
     # 和增量清单一样，校验值优先从 GitHub 直连获取。
     prefixes = resolve_update_mirrors(mirror)
     signed = any(a.get("name") == SUMS + ".sig" for a in assets) if listed else None
-    for prefix in ["", *prefixes]:
+    for prefix in (["", *prefixes] if routes is None else routes):
         try:
             budget = min(3, timeout) if prefixes and not prefix else timeout
             r = _metadata(sums["browser_download_url"], prefix, budget, purpose="sha256sums", advertised=signed)
@@ -223,14 +224,18 @@ def _sha_from_sums(assets: list[dict], name: str, timeout: float, mirror: Update
                 if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
                     return parts[0].lower()
         except requests.RequestException as exc:
+            if failed is not None and isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+                failed.add(prefix)
             log.info("获取安装包校验和失败：%s", type(exc).__name__)
     return None
 
 
-def _manifest_release(current: str, timeout: float, prefixes: list[str]) -> dict | None:
+def _manifest_release(current: str, timeout: float, prefixes: list[str], *, failed=None) -> dict | None:
     """接口不可用时按清单版本定位发布文件，下载地址只从自有仓库和版本号生成。"""
     raw = f"https://raw.githubusercontent.com/{GITHUB_REPO}/updates/manifest.json"
-    for prefix in ["", *prefixes]:
+    failed = set(failed or ())
+    routes = [p for p in ["", *prefixes] if p not in failed]
+    for prefix in routes:
         try:
             r = _metadata(raw, prefix, timeout if prefix else min(timeout, 3), purpose="manifest")
             manifest = r.json()
@@ -240,12 +245,16 @@ def _manifest_release(current: str, timeout: float, prefixes: list[str]) -> dict
             if not is_newer(version, current):
                 return None
         except (requests.RequestException, ValueError) as exc:
+            if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
+                failed.add(prefix)
             log.info("通过清单查询版本失败：%s", type(exc).__name__)
             continue
         base = f"{RELEASES_PAGE}/download/v{version}"
         name = f"AramHex-Setup-{version}.exe"
         assets = [{"name": SUMS, "browser_download_url": f"{base}/{SUMS}"}]
-        sha = _sha_from_sums(assets, name, timeout, prefixes, listed=False)
+        # 同一轮沿用已验证的线路，连接失败的前缀留到下次检查再试。
+        usable = [prefix] + [p for p in routes if p != prefix and p not in failed]
+        sha = _sha_from_sums(assets, name, timeout, prefixes, listed=False, routes=usable)
         # 无法确认安装包的校验值时，仍可按增量清单更新或打开发布页。
         return {"version": version, "file": name if sha else None, "sha256": sha, "size": None,
                 "url": f"{base}/{name}" if sha else None, "notes": "", "page": RELEASES_PAGE, "mirror": True}
@@ -273,6 +282,7 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
             return check_site(current, min(timeout, 6), url)
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:
             log.info("官网查更新失败（%s），换下一个：%s", url, e)
+    failed = set()
     try:
         r = requests.get(api, headers=cloud.headers(Accept="application/vnd.github+json"),
                          timeout=min(timeout, 3) if prefixes else timeout)
@@ -292,7 +302,7 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         sha = digest[7:].lower() if digest.startswith("sha256:") else None
         signed = any(a.get("name") == SUMS + ".sig" for a in assets)
         if not sha or signed:
-            checked = _sha_from_sums(assets, setup["name"], timeout, prefixes)
+            checked = _sha_from_sums(assets, setup["name"], timeout, prefixes, failed=failed)
             if signed and checked is None:
                 raise requests.RequestException("无法获取已签名的校验和")
             if sha and checked is not None and checked != sha:
@@ -307,7 +317,10 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         log.info("GitHub 查更新失败，改查镜像：%s", e)
         if prefixes:
             try:
-                return _manifest_release(current, timeout, prefixes)
+                # API 与原始文件域名不同，瞬时拒连仍可试直连清单，但不重复等待直连超时。
+                if isinstance(e, requests.Timeout):
+                    failed.add("")
+                return _manifest_release(current, timeout, prefixes, failed=failed)
             except requests.RequestException as err:
                 log.info("通过更新清单查不到版本：%s", err)
         try:
@@ -349,6 +362,27 @@ def download(info: dict, progress=None, folder: Path | None = None, slow_bps: fl
         except (requests.RequestException, SlowDownload, ValueError) as exc:
             log.info("加速站下载安装包失败，切换下一条线路：%s", type(exc).__name__)
     return _download_once(info, info["url"], progress, folder, slow_bps, slow_after_s)
+
+
+def cleanup_installers(current: str):
+    """只处理本助手下载目录内版本不高于当前版本的普通安装包。"""
+    folder = Path(tempfile.gettempdir()) / "aramhex-update"
+    try:
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return
+        for p in folder.iterdir():
+            m = re.fullmatch(r"AramHex-Setup-(\d+\.\d+\.\d+(?:-[A-Za-z]+\.?\d*)?)\.exe", p.name, re.ASCII)
+            if not m or is_newer(m[1], current):
+                continue
+            try:
+                info = p.lstat()
+                if stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    p.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
 
 
 def _download_once(info, url, progress, folder, slow_bps, slow_after_s) -> Path:
