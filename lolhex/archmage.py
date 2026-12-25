@@ -5,10 +5,25 @@ from fractions import Fraction
 from math import ceil, isfinite
 
 
-def minimum_haste(cd_a, cd_b):
-    """两次返还各为对方基础冷却的 30%。用十进制原值的分数避免整点多算 1 急速。"""
+# 仅限制展示给玩家的常规急速，保留真实门槛用于比较卡级和升级路径。
+HASTE_CAP = 500
+PURIST_MAGE_ID = "2018"
+_MAGE = "纯粹主义者-术师"
+
+
+def minimum_haste(cd_a, cd_b, purist_mage=False):
+    """术师独立扣除 10% 基础冷却，与互刷返还相加后再反求急速。"""
     a, b = Fraction(str(cd_a)), Fraction(str(cd_b))
-    return max(0, ceil(1000 * max(a, b) / (3 * min(a, b))) - 100)
+    refund = Fraction(3, 10) * min(a, b) / max(a, b)
+    if purist_mage:
+        refund += Fraction(1, 10)
+    return max(0, ceil(100 / refund - 100))
+
+
+def _over_cap(with_mage):
+    if with_mage <= HASTE_CAP:
+        return f"超{HASTE_CAP}上限，需{_MAGE}（{with_mage} 急速）"
+    return f"超{HASTE_CAP}上限（含{_MAGE}也无法纯靠互刷无缝）"
 
 
 def _pair(skills, i, j):
@@ -38,41 +53,75 @@ def _describe(skills, pairs, limits):
 
 
 @dataclass(frozen=True)
+class _Rank:
+    a: int
+    b: int
+    normal: int
+    with_mage: int
+
+    def need(self, has_purist_mage):
+        return self.with_mage if has_purist_mage else self.normal
+
+
+@dataclass(frozen=True)
 class LoopPlan:
     skills: tuple[str, str]
-    # 每项依次是两个技能等级、理论急速门槛。
-    costs: tuple[tuple[int, int, int], ...]
+    ranks: tuple[_Rank, ...]
     minimum: int
+    minimum_purist: int
     recommendation: str
     warning: str
 
-    def live_status(self, levels, haste):
+    @property
+    def costs(self):
+        """保持原有的两技能等级与常规急速门槛查询格式。"""
+        return tuple((row.a, row.b, row.normal) for row in self.ranks)
+
+    def live_status(self, levels, haste, has_purist_mage=False):
         if not levels:
             return ""
         i, j = (levels.get(key) for key in self.skills)
         if any(type(n) is not int or n < 0 for n in (i, j)):
             return ""
-        reachable = [row for row in self.costs if row[0] >= i and row[1] >= j]
+        reachable = [row for row in self.ranks if row.a >= i and row.b >= j]
         if not reachable:
             return ""
         # 相同门槛时选择剩余加点次数最少的组合，不建议玩家降级。
-        x, y, goal = min(reachable, key=lambda row: (row[2], row[0] + row[1]))
-        target = _pair(self.skills, x, y)
+        best = min(reachable, key=lambda row: (row.need(has_purist_mage), row.a + row.b))
+        goal = best.need(has_purist_mage)
+        target = _pair(self.skills, best.a, best.b)
         if not i or not j:
-            return f"尚未学全 · 目标 {target}，需 {goal} 急速"
-        need = next((cost for a, b, cost in reachable if a == i and b == j), None)
-        if need is None:
+            requirement = f"需 {goal} 急速" if goal <= HASTE_CAP else _over_cap(best.with_mage)
+            return f"尚未学全 · 目标 {target}，{requirement}"
+        rank = next((row for row in reachable if (row.a, row.b) == (i, j)), None)
+        if rank is None:
             return ""
+        need = rank.need(has_purist_mage)
         text = _pair(self.skills, i, j)
+        current = None
         if type(haste) in (int, float) and 0 <= haste < 10**9 and isfinite(haste):
             # 避免浮点尾数撑宽浮窗，向下截断保证未达标时不显示为达标。
-            current = Decimal(str(haste)).quantize(Decimal("0.01"), rounding=ROUND_DOWN).normalize()
+            current = Decimal(str(min(haste, HASTE_CAP))).quantize(Decimal("0.01"), rounding=ROUND_DOWN).normalize()
+        if need > HASTE_CAP:
+            if current is not None:
+                text += f" · 急速 {current:f}/{HASTE_CAP}上限"
+            if rank.with_mage <= HASTE_CAP:
+                text += f" · 需{_MAGE}（{rank.with_mage} 急速）"
+            else:
+                text += " · 当前等级无法无缝"
+        elif current is not None:
             progress = "已达理论无限循环" if current >= need else f"还差 {need - current:f} 急速"
             text += f" · 急速 {current:f}/{need} · {progress}"
         else:
             text += f" · 需 {need} 急速"
         if goal < need:
-            text += f"\n升至 {target} 可降至 {goal} 急速"
+            if goal <= HASTE_CAP:
+                benefit = f"可降至 {goal} 急速"
+            elif best.with_mage <= HASTE_CAP:
+                benefit = f"可缩小冷却差，带{_MAGE}需 {best.with_mage} 急速"
+            else:
+                benefit = "可缩小冷却差"
+            text += f"\n升至 {target} {benefit}"
         return text
 
 
@@ -93,23 +142,29 @@ def plan(hero_id, archmage_loop, spell_cooldowns):
             return None
         cooldowns.append(cd)
     a, b = cooldowns
-    costs = tuple((i, j, minimum_haste(x, y))
+    ranks = tuple(_Rank(i, j, minimum_haste(x, y), minimum_haste(x, y, purist_mage=True))
                   for i, x in enumerate(a, 1) for j, y in enumerate(b, 1)
                   if all(type(t) in (float, int) and 0 < t < 10**6 for t in (x, y)))
-    if not costs:
+    if not ranks:
         return None
-    minimum = min(cost for _, _, cost in costs)
-    pairs = [(i, j) for i, j, cost in costs if cost == minimum]
+    minimum = min(row.normal for row in ranks)
+    minimum_purist = min(row.with_mage for row in ranks)
+    pairs = [(row.a, row.b) for row in ranks if row.normal == minimum and row.with_mage == minimum_purist]
     limits = len(a), len(b)
     choice = _describe(skills, pairs, limits)
-    recommendation = f"推荐卡级 {choice} · 理论最低 {minimum} 急速"
-    full = next((cost for i, j, cost in costs if (i, j) == limits), None)
+    requirement = (f"理论最低 {minimum} 急速（带{_MAGE} {minimum_purist}）"
+                   if minimum <= HASTE_CAP else _over_cap(minimum_purist))
+    recommendation = f"推荐卡级 {choice} · {requirement}"
+    full = next((row for row in ranks if (row.a, row.b) == limits), None)
     warning = ""
-    if full is not None and full > minimum:
+    if full is not None and (full.normal > minimum or full.with_mage > minimum_purist):
         avoid = []
-        for key, limit, ranks in zip(skills, limits, zip(*pairs)):
-            if max(ranks) < limit:
-                avoid.append(f"勿升{key}，保留1级{key}" if max(ranks) == 1 else f"勿点满{limit}级{key}")
+        for key, limit, levels in zip(skills, limits, zip(*pairs)):
+            if max(levels) < limit:
+                avoid.append(f"勿升{key}，保留1级{key}" if max(levels) == 1 else f"勿点满{limit}级{key}")
         warning = "、".join(avoid) or "勿同时点满"
-        warning += f" · 两招满级需 {full} 急速"
-    return LoopPlan(skills, costs, minimum, recommendation, warning)
+        if full.normal > HASTE_CAP:
+            warning += f" · 两招满级{_over_cap(full.with_mage)}"
+        else:
+            warning += f" · 两招满级需 {full.normal} 急速（带{_MAGE} {full.with_mage}）"
+    return LoopPlan(skills, ranks, minimum, minimum_purist, recommendation, warning)

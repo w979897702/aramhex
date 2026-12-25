@@ -7,6 +7,39 @@ from lolhex.ui.build_widget import BuildWidget
 from test_playstyles import documents
 
 
+def test_archmage_selection_refresh_and_tab_switch(store, tmp_path):
+    from lolhex.data.playstyles import HeroPlaystyles, PlaystyleBuild, SpecialPlay
+
+    app = QApplication.instance() or QApplication([])
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    special = SpecialPlay("1", "大法师", "循环玩法", (), (), (), archmage_loop=("W", "R"))
+    styles = HeroPlaystyles("51", "caitlyn", "ad", (PlaystyleBuild("ad", "射手"),), (special,))
+    store.playstyles._results["51"] = styles
+    engine._set(hero_id="51")
+    widget = BuildWidget(engine, compact=True)
+    live = dict(live_connected=True, ability_levels={"W": 1, "R": 3}, ability_haste=436)
+    try:
+        widget.resize(320, 450)
+        widget.render(styles, "special:1", picked_augments=("12018",), **live)
+        app.processEvents()
+        assert "需纯粹主义者-术师（436 急速）" in widget._loop_live.text()
+        assert widget.scroll.horizontalScrollBar().maximum() == 0
+        content = widget.content
+        widget.render(styles, "special:1", picked_augments=("1", "2018"), **live)
+        assert widget.content is content
+        assert "436/436 · 已达理论无限循环" in widget._loop_live.text()
+        widget.tabs.setCurrentIndex(0)
+        widget.tabs.setCurrentIndex(1)
+        assert "436/436" in widget._loop_live.text()
+        widget.render(styles, "special:1", picked_augments=(), **live)
+        assert "436/500上限" in widget._loop_live.text()
+    finally:
+        widget.close()
+        widget.deleteLater()
+        app.processEvents()
+        engine.stop()
+
+
 def test_shared_tabs_and_tooltips(store, tmp_path):
     app = QApplication.instance() or QApplication([])
     engine = Engine(Settings(), home=tmp_path, store=store)

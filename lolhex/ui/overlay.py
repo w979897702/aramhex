@@ -351,9 +351,11 @@ class BadgeLayer(_Layer):
                 label = r["conclusion"]
                 if label != "必留·别刷":
                     color = VERDICT["reroll"][1]
+            if not any(pending) and (promotion := recommend.promoted_label(r)):
+                label, color = promotion, VERDICT["best"][1]
             lines = []
             if r.get("score") is not None:
-                s = f"{r['score']:+.1f}"
+                s = ("单卡 " if r.get("synergy_promoted") else "") + f"{r['score']:+.1f}"
                 if show_win and recommend.win_text(r):
                     s += " · " + recommend.win_text(r)
                 lines.append(s)
@@ -365,7 +367,7 @@ class BadgeLayer(_Layer):
                 meta.append(f"{r['tier']}级")
             if r.get("basis") == "tier_only":
                 meta.append("按官方层级")
-            if r.get("basis") == "pbe" and r.get("pbe_games"):  # 新海克斯先用测试服数据：直接给局数和胜率，看得出高低
+            if show_win and r.get("basis") == "pbe" and r.get("pbe_games"):
                 meta.append(f"测试服 {r['pbe_games']} 局 胜率{_pct(r['pbe_win'])}")
             if r.get("thin") == "few" or r.get("sample_warning") and r.get("thin") != "too_few":
                 meta.insert(0, "样本偏少")
@@ -373,7 +375,7 @@ class BadgeLayer(_Layer):
                 meta.insert(0, "未识别英雄 · 按全英雄数据")
             if meta:
                 lines.append(" · ".join(meta))
-            badges = recommend.synergy_badges(r)
+            badges = recommend.synergy_badges(r, show_win)
             if r.get("special_matches"):
                 tag, _, name = r["special_matches"][0]
                 badges.append(f"{tag}·{name[:7]}")
@@ -1393,11 +1395,14 @@ class ControlPanel(QWidget):
 
     def update_from(self, snap: dict) -> None:
         # 选英雄阶段识别到新英雄时自动展开一次，方便看胜率、出装、加点
+        hid = snap.get("hero_id")
+        suggested = snap.get("suggested_style")
+        if self.build_widget.suggestion_ignored(hid, suggested) or suggested == snap.get("selected_style"):
+            suggested = None
         if not snap.get("mode_allowed", True):
             self.hide()
             return
         self.restore_hero.setVisible(bool(snap.get("hero_manual") or snap.get("hero_source") == "preview"))
-        hid = snap.get("hero_id")
         mode = getattr(self.engine.settings, "overlay_assist_mode", "smart")
         session = getattr(snap.get("match"), "session_id", None)
         if snap.get("phase") != "ingame" or session != self._assist_session or mode != "smart":
@@ -1431,9 +1436,6 @@ class ControlPanel(QWidget):
             # 选卡时先让出操作区，卡片消失时再提示本次阵亡遇到的联动。
             self._pending_special = special
         special = special or self._pending_special
-        suggested = snap.get("suggested_style")
-        if suggested == snap.get("selected_style"):
-            suggested = None
         action = self.visibility.observe(
             time.monotonic(), snap.get("phase") == "ingame", bool(snap.get("offer_visible") or offer),
             missing=self._hold_for_hero, expanded=self.expanded,
@@ -1448,11 +1450,20 @@ class ControlPanel(QWidget):
             self.toggle()
         if not (snap.get("offer_visible") or offer):
             self._pending_special = ""
-        if self.visibility.brief and not self.expanded:
-            if self.visibility.brief == "first":
-                text = " · ".join(filter(None, (snap.get("skill_order"), snap.get("shop_set_name"))))
-            elif suggested and snap.get("suggested_shop_set_name"):
+        detail = snap.get("suggested_detail") if suggested else None
+        tip = (session, hid, suggested, detail) if detail and mode == "smart" and covered else None
+        new_tip = tip and tip != getattr(self, "_augment_tip", None) and not offer and not snap.get("offer_visible")
+        if not tip and getattr(self, "_augment_tip", None):
+            self._brief_until = 0.
+        if not tip or new_tip:
+            self._augment_tip = tip
+        if (self.visibility.brief or new_tip) and not self.expanded:
+            if suggested and snap.get("suggested_shop_set_name"):
                 text = "建议商店切到 " + snap["suggested_shop_set_name"]
+            elif detail:
+                text = f"已选「{detail}」 · 建议切到" + (snap.get("suggested_style_name") or suggested)
+            elif self.visibility.brief == "first":
+                text = " · ".join(filter(None, (snap.get("skill_order"), snap.get("shop_set_name"))))
             else:
                 text = f"特殊玩法 · {special}" if special else "已购装备更适合其他流派，展开查看"
             self._brief_text = escape(text)
@@ -1554,7 +1565,7 @@ class ControlPanel(QWidget):
             parts.append(picks)
         if ev:
             waiting = any((snap.get("offer") or {}).get("pending_columns") or ())
-            advice = "卡片更新中，等待识别确认" if waiting else ev['advice']
+            advice = "卡片更新中，等待识别确认" if waiting else recommend.advice_text(ev, show_win)
             parts.append(f"<b>{escape(advice)}</b>")
             pending = (snap.get("offer") or {}).get("pending_columns") or ()
             for card in ev.get("slots", ()):
@@ -1563,9 +1574,18 @@ class ControlPanel(QWidget):
                     continue
                 if card.get("desc"):
                     descriptions.append(escape((card.get("name") or "") + " · " + card["desc"]).replace("\n", "<br>"))
-                badges = recommend.synergy_badges(card)
+                badges = [escape(b) for b in recommend.synergy_badges(card, show_win)]
+                label = recommend.promoted_label(card)
+                if not waiting and label:
+                    parts.append(f"<b style='color:#8cebc3'>{label} · {escape(card.get('name') or '未识别')}</b>"
+                                 f"<br>单卡 {card['score']:+.1f}")
+                    parts.append("<b style='color:#ffdc80'>" + " · ".join(badges) + "</b>")
+                    badges = []
                 if not waiting and card.get("conclusion"):
-                    badges.insert(0, card["conclusion"])
+                    conclusion = card["conclusion"]
+                    if conclusion != "必留·别刷":
+                        conclusion = f"<b style='color:#ff7a6b'>{escape(conclusion)}</b>"
+                    badges.insert(0, conclusion)
                 for tag, key, title in card.get("special_matches", ()):
                     href = f"style:{len(self._style_links)}"
                     self._style_links[href] = key, hid
@@ -1573,12 +1593,16 @@ class ControlPanel(QWidget):
                     edge_links.append(badges[-1])
                 if badges:
                     parts.append(escape(card.get("name") or "") + " " + " · ".join(badges))
-            pk = recommend.pentakill_text(ev.get("pentakill")) if not waiting else ""
+            pk = recommend.pentakill_text(ev.get("pentakill")) if show_win and not waiting else ""
             if pk:
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
+        old_height = 0 if self.build_widget.isHidden() else self.build_widget.sizeHint().height()
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False), snap.get("ability_levels"), snap.get("ability_haste"))
+                                 snap.get("live_connected", False), snap.get("ability_levels"),
+                                 snap.get("ability_haste"), picked_augments=snap.get("picked_augments", ()),
+                                 suggested_reason=snap.get("suggested_reason"), suggested_detail=snap.get("suggested_detail"),
+                                 augment_names=snap.get("augment_names"))
         self.info.setToolTip("<p>" + "<br>".join(descriptions) + "</p>" if descriptions else "")
         parts.extend(descriptions)
         counters = match_notes.counter_text(snap, compact=True)
@@ -1606,9 +1630,10 @@ class ControlPanel(QWidget):
         if edge_links:
             self._edge_text += "<br>" + "　".join(edge_links[:4])
         html = "<br>".join(parts)
-        if self.info.text() != html:
+        new_height = 0 if self.build_widget.isHidden() else self.build_widget.sizeHint().height()
+        if self.info.text() != html or old_height != new_height:
             self.info.setText(html)
-            self._place_body()  # 详情变高：往下长，位置不变
+            self._place_body()  # 买装或流派建议也会单独改变出装区高度。
 
     HIDE_HINT = "收起后按钮隐藏，鼠标移过来浮现 ↗"
     HIDE_HINT_LEFT = "收起后按钮隐藏，鼠标移到左上角浮现"

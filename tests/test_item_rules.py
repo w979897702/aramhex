@@ -27,6 +27,7 @@ def test_item_rules_and_augment_bindings():
     import json
     from pathlib import Path
     from lolhex.item_rules import AUGMENT_ITEMS
+    from lolhex.data.playstyles import item_metadata
     from lolhex.recommend import decorate_synergies
     from lolhex.data.playstyles import HeroPlaystyles, SpecialPlay
 
@@ -34,6 +35,9 @@ def test_item_rules_and_augment_bindings():
     for aid, ids in AUGMENT_ITEMS.items():
         augment = static["augments"][aid]
         for iid in ids:
+            if aid == "1996" and iid in {3078, 3100, 3508, 6662}:
+                assert "咒刃" in augment["desc"] and str(iid) in item_metadata()["3057"]["into"]
+                continue
             name = static["items"][str(iid)]["name"]
             assert name in augment["name"] + augment["desc"]
     gear = tuple(ItemEntry(i, str(i)) for i in (3010, 3135, 3137, 3302, 3040, 3004, 3119))

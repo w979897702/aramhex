@@ -5,6 +5,7 @@
 - observer：只看窗口是否存在——客户端在前台且游戏没开时，截图识别选英雄界面：
   头像比对认出预选栏和我方的英雄（标胜率），OCR 认出自己的英雄名；
 - vision：游戏窗口在前台时截屏识别海克斯与商店。
+- pick：仅在选卡期间观察左键按下，等识别线程确认界面正常关闭。
 - lcu / live：分别在选人阶段和局内异步读取本机数据，失效时继续截图识别。
 浮窗只读 snapshot()，并通过 set_hero / rescan / reset_calibration 操作。
 """
@@ -15,6 +16,7 @@ import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, contextmanager
+from functools import cached_property
 import logging
 import random
 import threading
@@ -34,6 +36,7 @@ from .item_sets import block_fingerprints
 from .liveclient import LiveClientPoller
 from .lcu import LcuPoller
 from .vision.shop_detect import ShopDetector
+from .vision.offer_pick import OfferPicker
 from .vision import window as win
 from .vision.matcher import NameMatcher, normalize
 
@@ -225,6 +228,7 @@ class Engine(ItemSetSync):
             self.icons.external_enabled = self.settings.check_data_updates
 
     def start(self) -> None:
+        self._picker.reset()
         self._running = True
         self.sync_playstyles()
         live = LiveClientPoller(lambda: self._poll_context("ingame"), self._publish_live, self._stop)
@@ -232,7 +236,7 @@ class Engine(ItemSetSync):
                            lambda epoch, result: self._publish_lcu(epoch, result, client.status), self._stop)
         for name, fn in (("live", live.run), ("lcu", client.run),
                          ("data", self._data_loop), ("observer", self._observer_loop),
-                         ("vision", self._vision_loop)):
+                         ("vision", self._vision_loop), ("pick", self._pick_loop)):
             threading.Thread(target=fn, name=name, daemon=True).start()
 
     def stop(self) -> None:
@@ -246,6 +250,7 @@ class Engine(ItemSetSync):
             self.icons.close()
 
     def _reset_match(self):
+        self._picker.reset()
         self._match = MatchSession()
         self._shop = ShopDetector()
         self._last_game = None
@@ -270,6 +275,7 @@ class Engine(ItemSetSync):
             return
         self.state["target_mode"] = target
         if not self._mode_allowed():
+            self._picker.reset()
             self._scan_epoch += 1
             self._evaluation_revision += 1
             self.state.update(shop_open=False, offer=None, evaluation=None, offer_visible=False, shard_screen=None)
@@ -463,7 +469,7 @@ class Engine(ItemSetSync):
                     s["ability_levels"] = dict(match.ability_levels) if match.ability_levels else None
                     s["ability_haste"] = match.ability_haste
                 s.update(owned_items=match.owned_items, live_connected=match.live_connected,
-                         lcu_connected=match.lcu_connected, suggested_style=match.suggested_style,
+                         lcu_connected=match.lcu_connected,
                          purchased_after_first=match.purchased_after_first_offer,
                          death_seq=match.death_event_seq, is_dead=match.is_dead,
                          gold=match.gold, first_legendary=match.first_legendary, level=match.level,
@@ -471,12 +477,31 @@ class Engine(ItemSetSync):
             original = getattr(self, "_imported_playstyles", None)
             written = getattr(self, "_imported_blocks", {})
             s["imported_styles"] = s.get("imported_styles", {}).copy()
+        if match and s["phase"] == "ingame" and s["mode_allowed"]:
+            choices = self._choices(s)
+            s["augment_choices"] = choices
+            s["augment_names"] = {i: recommend.augment_name(self.store, i)
+                                  for i in choices + match.picked_augments}
+            # 流派数据可能晚于选卡到达；无局内接口或刚手动换流派也要立即更新。
+            if match.picked_augments or match.suggested_reason:
+                match = s["match"] = match.with_suggestion(styles, s.get("selected_style"), s["augment_names"])
+        if match and not s["mode_allowed"]:
+            # 非目标模式不向主窗口或浮窗透出流派建议，也不改动单局缓存。
+            s["match"] = match.with_suggestion(None, None)
+        elif match:
+            s.update(suggested_style=match.suggested_style, suggested_reason=match.suggested_reason,
+                     suggested_detail=match.suggested_detail)
         covered = set()
         if same and styles:
             current = written if styles is original else block_fingerprints(s["hero_id"], styles)
             covered = {k for k in written if current.get(k) == written[k]}
         names = s["imported_styles"]
+        if not self.settings.show_winrate:
+            # 商店标题包含流派胜率，简栏只显示方案名，不改动实际写入的标题。
+            names = {key: name.rsplit(" ", 1)[0] if name.endswith("%") else name
+                     for key, name in names.items()}
         selected, suggested = s.get("selected_style"), s.get("suggested_style")
+        s["suggested_style_name"] = styles.select(suggested).name if styles and suggested else None
         s["shop_set_covered"] = selected in covered
         s["shop_set_name"] = names.get(selected) if selected in covered else None
         s["suggested_shop_set_name"] = names.get(suggested) if suggested in covered else None
@@ -501,19 +526,17 @@ class Engine(ItemSetSync):
                 enemies = [(self.store.resolve_hero(name), items) for name, items in match.enemies]
                 hints = comp.counter_hints(enemies, self.store.heroes, item_metadata(self.store))
                 s["counter_hints"] = tuple(x for x in hints if x not in s.get("dismissed_counters", ()))
-            choices = self._choices(s)
-            s["augment_choices"] = choices
-            s["augment_names"] = {i: recommend.augment_name(self.store, i)
-                                  for i in choices + match.picked_augments}
         if s.get("evaluation"):
             s["evaluation"] = copy.deepcopy(s["evaluation"])
             for row in s["evaluation"].get("slots", ()):
                 desc = (self.store.augments.get(str(row.get("augment_id"))) or {}).get("desc")
                 if desc:
                     row["desc"] = desc
-        if match:
+        if match and s.get("evaluation"):
             recommend.decorate_synergies(s.get("evaluation"), styles, match.owned_items,
-                                         match.picked_augments, s.get("selected_style"))
+                                         match.picked_augments, s.get("selected_style"),
+                                         augment_names=s.get("augment_names"), show_winrate=self.settings.show_winrate,
+                                         metadata=item_metadata(self.store))
             recommend.decorate_destiny(s.get("evaluation"), s.get("selected_style"), match.first_legendary,
                                        styles)
         s["data"] = self.store.status()
@@ -545,6 +568,8 @@ class Engine(ItemSetSync):
                 self.state["match"] = self._match.confirm_augment(aid)
             else:
                 return False
+            if self.state.get("offer_visible"):
+                self._picker.cancel(manual=True)
             return True
 
     def dismiss_counters(self, session_id, hints):
@@ -695,10 +720,12 @@ class Engine(ItemSetSync):
                 return
             offer["slots"][index] = augment_id
             offer["corrected"] = True
+            self._picker.cancel(manual=True)
         self._reevaluate()
 
     def rescan(self) -> None:
         with self._lock:
+            self._picker.cancel()
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
             if self._detector:
                 self._detector._last_fp = None
@@ -728,6 +755,7 @@ class Engine(ItemSetSync):
 
     def reset_calibration(self) -> None:
         with self._lock:
+            self._picker.cancel()
             self._scan_epoch = getattr(self, "_scan_epoch", 0) + 1
             self.state["shard_screen"] = None
         if self._detector:
@@ -1115,6 +1143,33 @@ class Engine(ItemSetSync):
 
     # ---------- 海克斯识别 ----------
 
+    @cached_property
+    def _picker(self):
+        return OfferPicker()
+
+    def _pick_loop(self):
+        # OCR 可能占用数百毫秒，单独等待选卡事件，闲时不查询鼠标。
+        picker = self._picker
+        while not self._stop.is_set():
+            if not picker.active.wait(1.0):
+                continue
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                try:
+                    if self._mode_allowed():
+                        picker.poll(self.state, self._scan_epoch, self._detector)
+                    else:
+                        picker.cancel()
+                except (OSError, AttributeError, ValueError):
+                    # 无法可靠读取窗口或按键时，保留手动补记。
+                    picker.cancel()
+            self._stop.wait(.016)
+
+    def _cancel_pick(self):
+        with getattr(self, "_lock", nullcontext()):
+            self._picker.cancel()
+
     def _strip_step(self, visible: bool, since_hit: float) -> float:
         """已校准时多久查一次标题条（秒）：没在选海克斯时按 idle_scan_ms（默认和快扫一样，云控可调大），
         三选一开着、关掉后几秒内按 scan_interval_ms 快扫。对局里画面一直在动，标题条几乎每次都要认字
@@ -1268,6 +1323,7 @@ class Engine(ItemSetSync):
                 self._vision_run()
                 return
             except Exception as e:
+                self._cancel_pick()
                 backoff = self._vision_error(e)  # 同一种错这局只记一次调用栈，局末汇总次数
                 self._note_vision_restart()
                 self._stop.wait(max(backoff, 1.0))
@@ -1312,6 +1368,7 @@ class Engine(ItemSetSync):
         while not self._stop.is_set():
             self._sync_vision_thread()
             if self.state["phase"] != "ingame" or not self._mode_allowed():
+                self._cancel_pick()
                 if game_at is not None and known_seen and not game_hit:
                     # 1.3.1：不定时兜底的一局整局没认出：下一局照原来的节奏兜底，认出一次后再停
                     if not getattr(self, "_known_missed", False):
@@ -1348,6 +1405,7 @@ class Engine(ItemSetSync):
             hwnd = win.find_game_window()
             rect = win.client_rect(hwnd)
             if not rect or not win.is_foreground(hwnd):
+                self._cancel_pick()
                 self.state["vision"]["status"] = "paused"
                 self._stop.wait(0.5)
                 continue
@@ -1448,6 +1506,7 @@ class Engine(ItemSetSync):
                         reason="manual" if forced else "bootstrap", check_blank=True, hwnd=hwnd)
                     ran = True
             except Exception as e:
+                self._cancel_pick()
                 backoff = self._vision_error(e)
                 if backoff:
                     self._stop.wait(backoff)
@@ -1473,10 +1532,13 @@ class Engine(ItemSetSync):
                         self._on_offer(offer)
                     elif visible:
                         misses += 1
-                        if misses >= 3:
+                        with getattr(self, "_lock", nullcontext()):
+                            self._picker.miss()
+                        if misses >= OfferPicker.CLOSE_READS:
                             visible = False
                             self._on_offer(None)
                 except Exception:
+                    self._cancel_pick()
                     log.exception("三选一评估异常")
             if getattr(self, "_running", False) and self.state["phase"] == "ingame":
                 self._shop_step(rect, now, visible)
@@ -1510,6 +1572,7 @@ class Engine(ItemSetSync):
         with self._lock:
             current = self.state.get("offer")
             if context[0] == getattr(self, "_scan_epoch", 0) or (current or {}).get("_scan_context") == context:
+                self._picker.reset()
                 self.state.update(offer=None, evaluation=None, offer_visible=False, shard_screen=None)
         now = time.monotonic()
         if now - getattr(self, "_scan_discard_logged_at", float("-inf")) >= 60:
@@ -1534,6 +1597,7 @@ class Engine(ItemSetSync):
                 self._discard_scan(det, context, invalid)
                 outcome = "stale"
                 return None
+            frame_at = time.monotonic()
             frame = capture.grab(rect if full else det.strip_rect(rect))
             captured = time.perf_counter()
             blank = check_blank and capture.is_blank(frame)
@@ -1561,10 +1625,17 @@ class Engine(ItemSetSync):
                 return None
             if getattr(self, "state", {}).get("phase") == "ingame" and hasattr(self, "_lock"):
                 shards = None if blank or offer else getattr(det, "shard_screen", None)
+                # 黑屏不能作为正常关闭的证据；保留标题条原来的识别和重试节奏。
+                invalid_pick = blank or shards or (not offer and self._picker.active.is_set()
+                                                   and capture.is_blank(frame))
                 with self._lock:
                     if (self.state["phase"] == "ingame" and self._mode_allowed()
                             and (not context or context[0] == getattr(self, "_scan_epoch", 0))):
                         self.state["shard_screen"] = shards
+                        # 若首张空画面已截取，OCR 计算期间新出现的按下不能算上一轮选卡。
+                        candidate = self._picker.candidate
+                        if invalid_pick or (not offer and candidate and candidate[2] > frame_at):
+                            self._picker.cancel()
             if offer is not None:
                 offer = replace(offer, trace={"scan": sequence, "path": "full" if full else "strip",
                     "reason": reason, "started": started, "captured": captured, "finished": finished,
@@ -1649,6 +1720,8 @@ class Engine(ItemSetSync):
                     or (context and context[0] != getattr(self, "_scan_epoch", 0))):
                 return
             before = tuple(current.get("pending_columns") or (False,) * len(current["slots"]))
+            if any(pending):
+                self._picker.cancel()
             if len(pending) != len(before):
                 return  # 三选一和四选一之间切换：列号对不上，不按列遮
             masked = tuple(a or b for a, b in zip(before, pending))
@@ -1664,7 +1737,10 @@ class Engine(ItemSetSync):
         with self._lock:
             prev = self.state.get("offer")
             if offer is None:
+                picked = self._picker.finish(self.state, getattr(self, "_scan_epoch", 0))
                 if (prev or self.state.get("offer_visible")) and self.state.get("phase") == "ingame" and hasattr(self, "_match"):
+                    if picked and self._mode_allowed() and picked not in self._match.snapshot.picked_augments:
+                        self.state["match"] = self._match.confirm_augment(picked)
                     self._match.first_offer_closed()
                     self.state["previous_choices"] = self._choices(self.state)
                 self._evaluation_revision += 1
@@ -1676,6 +1752,7 @@ class Engine(ItemSetSync):
             self.state["offer_visible"] = True
             self.state["shard_screen"] = None
             if getattr(offer, "group_changed", False):
+                self._picker.cancel()
                 self._evaluation_revision += 1
                 self.state.update(offer=None, evaluation=None)
                 return
@@ -1689,7 +1766,9 @@ class Engine(ItemSetSync):
                 prev.update(texts=offer.texts, scores=offer.scores, boxes=offer.boxes, at=offer.at,
                             padded=offer.padded, source=offer.source, observation=offer.observation,
                             pending_columns=offer.pending_columns, _scan_context=context)
+                self._picker.show(prev)
                 return
+            self._picker.cancel()
             if prev and len(prev["slots"]) == len(slots):
                 # 新分数尚未算好也先隐藏已换卡列，另外两列继续画原来的完整结果。
                 self._mask_offer_columns([p or old != new for p, old, new in
@@ -1740,6 +1819,8 @@ class Engine(ItemSetSync):
                     or offer["slots"] != slots):
                 return None
             self.state.update(offer=offer, evaluation=ev)
+            if next_offer is not None:
+                self._picker.show(offer)
         key = (hid, tuple(slots))
         if key != self._last_eval_log:
             self._last_eval_log = key

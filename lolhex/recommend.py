@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 from .data.tencent import RARITY_CN
+from . import item_rules
 
 TIER_PP = {"S": 1.5, "A": 0.5, "B": -0.5, "C": -1.5, "D": -2.5}
 REROLL_BELOW = -0.5  # 低于英雄基准 0.5pp 以上：可考虑刷新
@@ -186,18 +187,49 @@ def _cards(slots) -> str:
     return "四张" if len(slots) == 4 else "三张"
 
 
-def _matches(aid, name, names, ids):
-    return aid in ids or any(title == name and (i >= len(ids) or not ids[i]) for i, title in enumerate(names))
+def _promotion_title(card):
+    return {"combo": "连携首选", "item": "装备首选"}.get(card.get("synergy_kind"), "流派首选")
 
 
-def synergy_badges(card):
+def promoted_label(card):
+    """卡面警示优先于绿色联动首选标签。"""
+    if card.get("synergy_promoted") and card.get("conclusion") in (None, "", "必留·别刷"):
+        return _promotion_title(card)
+    return ""
+
+
+def _combo_text(detail, show_winrate):
+    text = f"连携「{detail['partner_name']}」"
+    if show_winrate:
+        text += f"{detail['win_rate']:.1%}"
+    return text
+
+
+def advice_text(ev, show_winrate=True):
+    text = ev["advice"]
+    if not show_winrate:
+        # 界面设置可能在快照生成之后切换。
+        for card in ev["slots"]:
+            detail = card.get("combo_details")
+            if detail:
+                text = text.replace(_combo_text(detail, True), _combo_text(detail, False))
+    return text
+
+
+def synergy_badges(card, show_winrate=True):
     badges = []
-    if card.get("combo_with"):
+    promoted = card.get("synergy_kind") if card.get("synergy_promoted") else None
+    if card.get("combo_details"):
+        badges.append(("已选" if promoted != "combo" else "") + _combo_text(
+            card["combo_details"], show_winrate and not card.get("hide_synergy_rate")))
+    elif card.get("combo_with"):
         badges.append("已选连携")
-    if card.get("flow_synergy"):
+    if card.get("flow_synergy") and promoted != "flow":
         badges.append("流派契合")
-    if card.get("item_synergy"):
+    if card.get("item_synergy") and promoted != "item":
         badges.append("装备契合")
+    if promoted and promoted != "combo":
+        badges.insert(0, card["synergy_reason"])
     return badges
 
 
@@ -225,57 +257,171 @@ def _conclusions(ev):
     def required(row):
         return any(tag == "必备" for tag, _, _ in row.get("special_matches", ()))
 
+    def score(row):
+        return row.get("effective_score", row["score"])
+
     for row in rows:
-        if reliable(row) and row["score"] <= -2.5:
+        if reliable(row) and score(row) <= -2.5:
             row["conclusion"] = "⚠ 慎选"
     if best.get("sample_warning"):
         return
     top = position(best)
     if reliable(best) and (required(best) or (
-            top is not None and best["rank_total"] >= 5 and top <= .15 and best["score"] >= 2.5)):
+            top is not None and best["rank_total"] >= 5 and top <= .15 and score(best) >= 2.5)):
         best["conclusion"] = "必留·别刷"
         ev["_base_advice"] = ev["advice"]
         ev["advice"] += " · 必留·别刷"
     elif (len(rows) in (3, 4) and all(row.get("score") is not None and row.get("verdict") not in ("unknown", "nodata")
                                     for row in rows)
           and not any(required(row) for row in rows)
-          and (all(row["score"] < REROLL_BELOW for row in rows)
-               or all(row["score"] < 0 and (position(row) or 0) > .55 for row in rows))):
+          and (all(score(row) < REROLL_BELOW for row in rows)
+               or all(score(row) < 0 and (position(row) or 0) > .55 for row in rows))):
         best["conclusion"] = "建议刷新" + (" · ⚠ 慎选" if best.get("conclusion") else "")
         ev["_base_advice"] = ev["advice"]
         ev["advice"] = f"{_cards(rows)}都不理想，建议刷新；若不刷新，" + ev["advice"]
 
 
-def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=None):
-    """仅装饰展示快照，不改评分或卡片顺序。"""
-    from .item_rules import AUGMENT_ITEMS
-    picked = set(map(str, picked_augments))
-    build = styles.select(active) if getattr(styles, "builds", ()) else None
-    for card in (evaluation or {}).get("slots", ()):
-        aid = str(card.get("augment_id") or "")
-        if not aid:
+def _combo(card, styles, picked, names):
+    aid = str(card["augment_id"])
+    partners = {}
+    for pair in getattr(styles, "combinations", ()):
+        if (aid not in pair.ids or pair.games < max(pair.minimum, 100)
+                or type(pair.win_rate) not in (float, int) or not 0 <= pair.win_rate <= 1):
             continue
-        name = card.get("name")
-        matches = []
-        for special in getattr(styles, "specials", ()):
-            if _matches(aid, name, special.required_augments, getattr(special, "required_ids", ())):
-                matches.append(("必备", special.key, special.name))
-            elif _matches(aid, name, special.priority_augments, getattr(special, "priority_ids", ())):
-                matches.append(("优先", special.key, special.name))
-        if matches:
-            card["special_matches"] = sorted(matches, key=lambda row: row[0] != "必备")
-        partners = {other for pair in getattr(styles, "combinations", ()) if pair.games >= pair.minimum
-                    and aid in pair.ids for other in pair.ids if other != aid and other in picked}
-        if partners:
-            card["combo_with"] = tuple(sorted(partners))
-        # 流派相对提升至少两个百分点，且达到来源样本门槛，仅作角标。
-        if not getattr(build, "low_sample", False) and any(
-                score.id == aid and score.games >= score.minimum and score.flow_delta >= .02
-                for score in getattr(build, "augment_scores", ())):
+        for other in pair.ids:
+            if other != aid and other in picked:
+                partners[other] = max((pair.win_rate, pair.games), partners.get(other, (0, 0)))
+    if not partners:
+        return None
+    card["combo_with"] = tuple(sorted(partners))
+    partner = max(partners, key=partners.get)
+    rate, games = partners[partner]
+    return dict(partner_id=partner, partner_name=item_rules.augment_label(partner, names),
+                win_rate=rate, games=games)
+
+
+def _synergy_pool(card):
+    return (card.get("basis") == "hero_win" and card.get("score") is not None
+            and not card.get("thin") and not card.get("sample_warning")
+            and card.get("verdict") not in ("unknown", "nodata") and bool(card.get("augment_id")))
+
+
+def _decorate_card(card, styles, build, flow, locked_key, picked, owned, names, base, show_winrate, metadata):
+    aid = str(card["augment_id"])
+    bonuses = {}
+    detail = _combo(card, styles, picked, names)
+    if detail:
+        card["combo_details"] = detail
+        card["hide_synergy_rate"] = not show_winrate
+        # 已计入单卡的正收益不再重复奖励。先算真实超额，再以组合局数收缩。
+        lift = round((detail["win_rate"] - base) * 100, 10)
+        games = detail["games"]
+        excess = max(0., lift - max(card.get("score") or 0., 0.))
+        bonus = min(4.5, max(.8 if lift >= 2 else 0., excess * games / (games + 300)))
+        bonuses["combo"] = bonus, _combo_text(detail, show_winrate)
+    row = flow.get(aid)
+    if row:
+        delta = card["flow_delta"] = row.flow_delta
+        weight = row.games / (row.games + 300)
+        if delta >= .02:
             card["flow_synergy"] = True
-        if aid in AUGMENT_ITEMS and not AUGMENT_ITEMS[aid].isdisjoint(owned):
-            card["item_synergy"] = True
-    if evaluation and "advice" in evaluation:
+            bonuses["flow"] = min(2.5, delta * 50 * weight), f"契合「{build.name}」"
+        elif delta <= -.03 and row.games >= max(row.minimum, 300):
+            bonuses["flow"] = max(-1.5, delta * 35 * weight), f"与「{build.name}」契合偏低"
+    matches = []
+    for sp in getattr(styles, "specials", ()):
+        if item_rules.matches_augment(aid, card.get("name"), sp.required_augments, sp.required_ids):
+            tag = "必备"
+        elif item_rules.matches_augment(aid, card.get("name"), sp.priority_augments, sp.priority_ids):
+            tag = "优先"
+        else:
+            continue
+        matches.append((tag, sp.key, sp.name))
+        if sp.key == locked_key:
+            bonuses["special"] = (3.5 if tag == "必备" else 1.5), f"「{sp.name}」{tag}"
+    if matches:
+        card["special_matches"] = sorted(matches, key=lambda entry: entry[0] != "必备")
+    matched = item_rules.AUGMENT_ITEMS.get(aid, set()).intersection(owned)
+    if matched:
+        card["item_synergy"] = True
+        name = item_rules.owned_augment_item_name(aid, matched, metadata)
+        bonuses["item"] = 1.2, f"已购「{name}」" if name else "已购装备契合"
+    if not _synergy_pool(card):
+        return
+    total = round(sum(value for value, _ in bonuses.values()), 10)
+    card.update(synergy_bonus=total, effective_score=round(card["score"] + total, 10))
+    if total:
+        kind = (max if total > 0 else min)(bonuses, key=lambda k: bonuses[k][0])
+        card.update(synergy_kind=kind, synergy_reason=bonuses[kind][1])
+        for value, reason in bonuses.values():
+            if value:
+                card.setdefault("reasons", []).append(f"{reason} {value:+.2f} 分")
+
+
+def _rerank(ev, pool):
+    rows = ev["slots"]
+    original = next((r for r in rows if r.get("verdict") == "best"), None)
+    if original is None:
+        original = next((r for i, r in enumerate(rows) if i == ev.get("best_index")), None)
+    best = max(pool, key=lambda r: (r["effective_score"], r is original))
+    if original is not None and not _synergy_pool(original):
+        # 测试服等兜底评分仍可保留原首选，不能仅因未参与联动就失去首选。
+        if (best["synergy_bonus"] <= 0 or original.get("score") is None
+                or best["effective_score"] <= original["score"]):
+            return
+    ev["best_index"] = best.get("index", rows.index(best))
+    for row in rows:
+        if row is best:
+            row["verdict"] = "best"
+        elif row.get("score") is not None and row.get("verdict") not in ("unknown", "nodata"):
+            score = row["effective_score"]
+            reroll = (row.get("thin") == "too_few" or score < REROLL_BELOW
+                      or score <= best["effective_score"] - REROLL_GAP)
+            row["verdict"] = "reroll" if reroll else "ok"
+    # 去掉上一轮结论的包装，保留原建议中的样本、分段和来源说明。
+    advice = ev.pop("_base_advice", ev.get("advice") or f"首选「{best.get('name') or '未识别'}」")
+    if original and best is not original:
+        best["synergy_promoted"] = True
+        if best["synergy_bonus"] <= 0 and original["synergy_bonus"] < 0:
+            # 原首选受流派减分而被反超，不能虚构新首选的正收益。
+            best["synergy_kind"] = "flow"
+            best["synergy_reason"] = f"「{original.get('name')}」与当前流派契合偏低"
+        reason = best.get("synergy_reason") or "综合得分更高"
+        advice = f"{_promotion_title(best)}「{best.get('name') or '未识别'}」 · {reason}"
+        best.setdefault("reasons", []).append(advice)
+    elif best["synergy_bonus"] > 0 and best.get("synergy_reason"):
+        advice += " · " + best["synergy_reason"]
+    ev["advice"] = advice
+
+
+def decorate_synergies(evaluation, styles, owned, picked_augments=(), active=None, *,
+                       augment_names=None, show_winrate=True, metadata=None):
+    """仅在展示快照上计算联动，原单卡分与屏幕列顺序始终不变。"""
+    if not evaluation:
+        return
+    picked = tuple(dict.fromkeys(map(str, picked_augments)))
+    build = styles.select(active) if getattr(styles, "builds", ()) else None
+    locked_key = active if any(sp.key == active for sp in getattr(styles, "specials", ())) else None
+    if not locked_key:
+        locked = item_rules.picked_special(styles, picked, augment_names)
+        locked_key = locked.style_key if locked else None
+    flow = item_rules.flow_scores(build)
+    base = evaluation.get("base_win")
+    if type(base) not in (float, int) or not 0 <= base <= 1:
+        base = .5
+    rows = evaluation.get("slots", ())
+    for card in rows:
+        card.update(synergy_bonus=0., effective_score=card.get("score"), synergy_promoted=False,
+                    synergy_kind=None, flow_delta=None, combo_details=None)
+        if card.get("augment_id"):
+            _decorate_card(card, styles, build, flow, locked_key, picked, owned or (), augment_names,
+                           base, show_winrate, metadata)
+        if not show_winrate and card.get("reasons"):
+            card["reasons"] = [reason for reason in card["reasons"] if "%" not in reason]
+    pool = [r for r in rows if _synergy_pool(r)]
+    if any(r["synergy_bonus"] for r in pool):
+        _rerank(evaluation, pool)
+    if "advice" in evaluation:
         _conclusions(evaluation)
 
 

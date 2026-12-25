@@ -1329,18 +1329,20 @@ class AugmentDetector:
         self._stable = stable
         return stable
 
-    def column_of(self, x: int, y: int, win: Rect) -> int | None:
-        """屏幕坐标 (x, y) 落在哪张卡的竖列上；用于记录玩家点了哪张。"""
-        if not self.calibrated_for(win.width, win.height):
+    def column_of(self, x: int, y: int, win: Rect, *, count=None) -> int | None:
+        """只认卡片主体，避开卡间空隙、下沿刷新按钮和客户区外的点击。"""
+        calibration = self.calibration
+        if (not calibration or tuple(calibration.size) != (win.width, win.height)
+                or (count is not None and count != calibration.count)
+                or (calibration.count == 4 and not cloud.feature("four_choice"))
+                or not (win.left <= x < win.right and win.top <= y < win.bottom)):
             return None
-        pb = self.calibration.pixel_boxes(win.width, win.height)
-        spacing = (pb[-1][0] - pb[0][0]) / (len(pb) - 1)
-        title_y = (pb[0][1] + pb[0][3]) / 2 + win.top
-        if abs(y - title_y) > 0.35 * win.height:
-            return None
+        pb = calibration.pixel_boxes(win.width, win.height)
+        centers = [(b[0] + b[2]) / 2 + win.left for b in pb]
+        spacing = min(right - left for left, right in zip(centers, centers[1:]))
         for i, b in enumerate(pb):
-            cx = (b[0] + b[2]) / 2 + win.left
-            if abs(x - cx) < spacing / 2:
+            title_y = (b[1] + b[3]) / 2 + win.top
+            if abs(x - centers[i]) < spacing * .41 and -.15 < (y - title_y) / win.height < .20:
                 return i
         return None
 

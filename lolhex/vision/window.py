@@ -26,6 +26,8 @@ def _configure_user32(user32) -> None:
     signatures = (
         ("FindWindowW", (wintypes.LPCWSTR, wintypes.LPCWSTR), hwnd),
         ("GetForegroundWindow", (), hwnd),
+        ("GetAsyncKeyState", (ctypes.c_int,), ctypes.c_short),
+        ("GetCursorPos", (ctypes.POINTER(wintypes.POINT),), flag),
         ("SetForegroundWindow", (hwnd,), flag),
         ("IsWindow", (hwnd,), flag),
         ("IsIconic", (hwnd,), flag),
@@ -371,12 +373,12 @@ def set_drawn(key: str, rects: list[Rect]) -> None:
             _drawn[key] = (_drawn[key][0], time.monotonic() + DRAWN_LINGER_S)
 
 
-def drawn_rects() -> list[Rect]:
+def drawn_rects(key: str | None = None) -> list[Rect]:
     now = time.monotonic()
     with _drawn_lock:
         for k in [k for k, (_, exp) in _drawn.items() if exp is not None and exp < now]:
             del _drawn[k]
-        return [r for rects, _ in _drawn.values() for r in rects]
+        return [r for k, (rects, _) in _drawn.items() if key is None or k == key for r in rects]
 
 
 def give_focus(hwnd: int) -> None:
@@ -433,16 +435,19 @@ def set_no_activate(hwnd: int, on: bool) -> bool:
         return False
 
 
-def left_button_clicked() -> bool:
-    """自上次调用以来左键是否按下过（GetAsyncKeyState 低位），只读输入状态。"""
+def left_button_down() -> bool:
+    """只看此刻左键是否按住，不使用可能来自选卡前的历史按键位。"""
+    return IS_WINDOWS and bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+
+
+def read_cursor_pos() -> tuple[int, int] | None:
     if not IS_WINDOWS:
-        return False
-    return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x0001)
+        return None
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return pt.x, pt.y
+    return None
 
 
 def cursor_pos() -> tuple[int, int]:
-    if not IS_WINDOWS:
-        return (0, 0)
-    pt = wintypes.POINT()
-    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-    return pt.x, pt.y
+    return read_cursor_pos() or (0, 0)

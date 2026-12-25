@@ -1,4 +1,6 @@
-"""装备规则只影响装备提示，不参与海克斯胜率计算。"""
+"""装备和流派联动规则。原始海克斯统计独立保留。"""
+from dataclasses import dataclass
+from math import fsum
 
 BOOTS = {1001, 3005, 3006, 3008, 3009, 3020, 3047, 3111, 3117, 3158}
 ITEM_CONFLICTS = ({3036, 3033, 6694}, {3156, 3053, 6673}, {3074, 3748, 6698, 226668},
@@ -7,7 +9,9 @@ ITEM_PREREQS = dict.fromkeys((3003, 3040, 3004, 3042, 3119, 3121), 3070)
 # 狂妄在召唤师峡谷和大乱斗的编号不同，统一以本地大乱斗资料的编号匹配。
 HUBRIS_RIFT, HUBRIS_ARAM = 6697, 126697
 STACKING = {3084, HUBRIS_ARAM}
-BASE_ITEMS = {3040: 3003, 3042: 3004, 3121: 3119, HUBRIS_RIFT: HUBRIS_ARAM}
+# 两件叠层装的同系编号也算已购，避免海克斯装消失后又出现「尽早叠层」。
+BASE_ITEMS = {3040: 3003, 3042: 3004, 3121: 3119, HUBRIS_RIFT: HUBRIS_ARAM,
+              223084: 3084, 226697: HUBRIS_ARAM}
 
 # 只收录静态表中按名称或说明能明确对应的装备，不推断任务是否完成。
 AUGMENT_ITEMS = {
@@ -20,7 +24,7 @@ AUGMENT_ITEMS = {
     "1340": {3222, 223222, 323222},  # 米凯尔的祝福
     "1379": {4011, 124011, 664011},  # 花晓之剑
     "1411": {3075, 223075, 323075, 773075},  # 荆棘之甲
-    "1996": {3057, 773057},  # 耀光
+    "1996": {3057, 773057, 3078, 3100, 3508, 6662},  # 耀光及带咒刃的成装
     "2140": {3074, 223074, 773074},  # 贪欲九头蛇
     "2143": {6610, 226610},  # 焚天
     "2157": {6333, 226333},  # 死亡之舞
@@ -33,6 +37,17 @@ AUGMENT_ITEMS = {
 
 def base_item(iid):
     return BASE_ITEMS.get(iid, iid)
+
+
+def owned_augment_item_name(aid, matched, metadata=None):
+    """先查实际持有的编号，再查基础编号和同组标准装备，兼容变体缺名。"""
+    if metadata is None:
+        from .data.playstyles import item_metadata
+        metadata = item_metadata()
+    for iid in (*sorted(matched), *sorted({base_item(i) for i in matched}), *sorted(AUGMENT_ITEMS[aid])):
+        name = (metadata.get(str(iid)) or {}).get("name")
+        if name and name != str(iid):
+            return name
 
 
 def early_items(build, owned):
@@ -84,3 +99,110 @@ def suggest(styles, active, owned):
     if best != styles.select(active).key and scores[best] - scores[second] >= 2:
         return best
     return None
+
+
+@dataclass(frozen=True)
+class StyleSuggestion:
+    style_key: str
+    reason_kind: str
+    detail: str = ""
+
+
+def augment_label(aid, names=None):
+    from .i18n import chinese_augment_name
+    return (names or {}).get(aid) or chinese_augment_name(aid) or aid
+
+
+def matches_augment(aid, name, names, ids):
+    # 只允许没有对应编号的条目回退到名称，避免同名不同技能误匹配。
+    return aid in ids or any(title == name and (i >= len(ids) or not ids[i])
+                             for i, title in enumerate(names))
+
+
+def picked_special(styles, picked, names=None):
+    """按已满足的必备、优先数量排序；并列沿用资料顺序。"""
+    best, hits = None, (0, 0)
+    if not picked:
+        return None
+    for sp in getattr(styles, "specials", ()):
+        required = [aid for aid in picked if matches_augment(
+            aid, augment_label(aid, names), sp.required_augments, sp.required_ids)]
+        if not required:
+            continue
+        priority = sum(matches_augment(aid, augment_label(aid, names), sp.priority_augments, sp.priority_ids)
+                       for aid in picked)
+        if (len(required), priority) > hits:
+            hits = len(required), priority
+            best = StyleSuggestion(sp.key, "augment_special", augment_label(required[-1], names))
+    return best
+
+
+def flow_scores(build):
+    if getattr(build, "low_sample", False):
+        return {}
+    return {row.id: row for row in getattr(build, "augment_scores", ()) if row.games >= row.minimum}
+
+
+def suggest_style(styles, active, owned, picked_augments=(), augment_names=None):
+    """owned 沿用 suggest 的口径，仅传已识别的传说装。流派切换由玩家确认。"""
+    if not styles or not styles.builds or any(s.key == active for s in styles.specials):
+        return None
+    picked = tuple(dict.fromkeys(map(str, picked_augments)))
+    special = picked_special(styles, picked, augment_names)
+    if special:
+        return special
+    equip = suggest(styles, active, owned)
+    if equip:
+        return StyleSuggestion(equip, "equip")
+    if not picked:
+        return None
+    current = styles.select(active).key
+    totals = {}
+    drivers = {}
+    for build in styles.builds:
+        if build.low_sample:
+            continue
+        scores = flow_scores(build)
+        deltas = {aid: scores[aid].flow_delta for aid in picked if aid in scores}
+        totals[build.key] = fsum(deltas.values())
+        if deltas:
+            drivers[build.key] = max(deltas, key=deltas.get)
+    if not totals:
+        return None
+    best = max(totals, key=totals.get)
+    if (best != current and round(totals[best], 10) >= .025
+            and round(totals[best] - totals.get(current, 0), 10) >= .025):
+        return StyleSuggestion(best, "augment_flow", augment_label(drivers[best], augment_names))
+    return None
+
+
+@dataclass(frozen=True)
+class BonusItem:
+    id: int
+    name: str
+    augment_name: str
+    price: int | None = None
+
+
+def augment_bonus_items(picked_augments, owned, build=None, metadata=None, augment_names=None):
+    """同系装备只提示一次。没有背包数据时仍展示，缺本地装备资料则不猜。"""
+    if metadata is None:
+        from .data.playstyles import item_metadata
+        metadata = item_metadata()
+    seen = set(owned or ())
+    result = []
+    for aid in map(str, picked_augments):
+        ids = AUGMENT_ITEMS.get(aid)
+        if not ids or not seen.isdisjoint(ids):
+            continue
+        item = next((i for i in getattr(build, "items", ()) if i.id in ids and i.name and i.name != str(i.id)), None)
+        if item:
+            result.append(BonusItem(item.id, item.name, augment_label(aid, augment_names), item.price))
+        else:
+            for iid in sorted(ids, key=lambda i: (base_item(i) != i, i)):
+                meta = metadata.get(str(iid)) or {}
+                if meta.get("name"):
+                    result.append(BonusItem(iid, meta["name"], augment_label(aid, augment_names), meta.get("total")))
+                    break
+        seen.update(ids)
+    return tuple(result)

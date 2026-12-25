@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushBu
 
 from .. import archmage
 from ..data.playstyles import ItemEntry, SpecialPlay, item_metadata
-from ..item_rules import early_items, base_item
+from ..item_rules import augment_bonus_items, early_items, base_item
 
 
 def tooltip(entry):
@@ -192,6 +192,11 @@ class BuildWidget(QWidget):
         self._sync_size()
         self.layout_changed.emit()
 
+    def suggestion_ignored(self, hero_id, suggested_style):
+        if self._ignored != (hero_id, suggested_style):
+            self._ignored = None
+        return self._ignored is not None
+
     def _accept(self):
         if self._suggestion is not None:
             self.tabs.setCurrentIndex(self._suggestion)
@@ -202,14 +207,19 @@ class BuildWidget(QWidget):
         key = self.tabs.tabData(index)
         if self.engine.set_playstyle(key, self._styles.hero_id):
             self.render(self._styles, key, self._owned, self._suggested_key, self._tabs_key[1], self._connected,
-                        self._ability_levels, self._ability_haste)
+                        self._ability_levels, self._ability_haste, self._picked_augments,
+                        self._suggested_reason, self._suggested_detail, self._augment_names)
             self.style_changed.emit(key)
 
     def render(self, styles, active_style_key=None, owned_items=(), suggested_style=None, show_win=True,
-               live_connected=False, ability_levels=None, ability_haste=None):
+               live_connected=False, ability_levels=None, ability_haste=None, picked_augments=(),
+               suggested_reason=None, suggested_detail="", augment_names=None):
         self._suggested_key, self._connected = suggested_style, live_connected
+        self._suggested_reason, self._suggested_detail = suggested_reason, suggested_detail
+        self._augment_names = augment_names
         self._ability_levels = ability_levels if live_connected else None
         self._ability_haste = ability_haste if live_connected else None
+        self._picked_augments = tuple(str(aid) for aid in picked_augments or ())
         if not styles or not styles.builds:
             self.hide()
             return
@@ -218,7 +228,7 @@ class BuildWidget(QWidget):
             self.all_styles.setChecked(False)
         self._styles = styles
         build = styles.select(active_style_key)
-        owned = tuple(sorted(owned_items))
+        owned = tuple(sorted(owned_items or ()))
         details = []
         if self.compact and not isinstance(build, SpecialPlay):
             if build.pick_rate is not None:
@@ -266,27 +276,33 @@ class BuildWidget(QWidget):
             self.tabs.blockSignals(False)
         self._suggestion = next((i for i, b in enumerate(choices)
                                  if b.key == suggested_style and i != index and not isinstance(build, SpecialPlay)), None)
-        if self._ignored != (styles.hero_id, suggested_style):
-            self._ignored = None
-        if self._ignored:
+        if self.suggestion_ignored(styles.hero_id, suggested_style):
             self._suggestion = None
         self.suggestion_row.setVisible(self._suggestion is not None)
         self.suggestion.setVisible(self._suggestion is not None)
         self.ignore.setVisible(self._suggestion is not None)
         if self._suggestion is not None:
-            title = "已购装备更契合 · 切到" + choices[self._suggestion].name
+            reason = {"augment_special": f"已选「{suggested_detail}」",
+                      "augment_flow": f"已选「{suggested_detail}」更契合"}.get(suggested_reason, "已购装备更契合")
+            title = reason + " · 切到" + choices[self._suggestion].name
             self.suggestion.setToolTip(title)
-            self.suggestion.setText(self.suggestion.fontMetrics().elidedText(title, Qt.ElideRight, 235 if self.compact else 430))
+            short = self.suggestion.fontMetrics().elidedText(title, Qt.ElideRight, 235 if self.compact else 430)
+            self.suggestion.setText(short.replace("&", "&&"))
         icons = self.engine.icons
         early = early_items(build, owned) if live_connected else ()
-        if self._key != (styles, build.key, early):
-            self._key = styles, build.key, early
+        bonus = (augment_bonus_items(self._picked_augments, owned, build, item_metadata(self.engine.store),
+                                     augment_names) if self._picked_augments else ())
+        early = tuple(i for i in early if all(base_item(i) != base_item(b.id) for b in bonus))
+        if self._key != (styles, build.key, early, bonus):
+            self._key = styles, build.key, early, bonus
             self._icons.clear()
-            self._fill(styles, build, early)
+            self._fill(styles, build, early, bonus)
             self._version = -1
         if self._loop_plan:
             # 急速随装备与增益变化，只刷新文本，不重建装备行或重置滚动位置。
-            status = self._loop_plan.live_status(self._ability_levels, self._ability_haste)
+            status = self._loop_plan.live_status(
+                self._ability_levels, self._ability_haste,
+                has_purist_mage=archmage.PURIST_MAGE_ID in self._picked_augments)
             if self._loop_live.text() != status:
                 self._loop_live.setText(status)
                 self._loop_live.setVisible(bool(status))
@@ -341,7 +357,7 @@ class BuildWidget(QWidget):
             if self.scroll.minimumHeight() != target:
                 self.scroll.setFixedHeight(target)
 
-    def _fill(self, styles, build, early):
+    def _fill(self, styles, build, early, bonus):
         self._loop_plan = self._loop_live = None
         content = QWidget()
         content.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
@@ -389,6 +405,9 @@ class BuildWidget(QWidget):
                 line.addStretch(1)
             layout.addWidget(container)
 
+        for b in bonus:
+            entry = next((e for e in build.items if e.id == b.id), None) or ItemEntry(b.id, b.name, price=b.price)
+            row("海克斯装", (entry,), note=f"已选「{b.augment_name}」建议补 {b.name}")
         if early:
             for iid in early:
                 meta = item_metadata(self.engine.store).get(str(iid), {})

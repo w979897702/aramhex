@@ -1651,7 +1651,10 @@ class MainWindow(QMainWindow):
 
         self.build_widget.render((d or {}).get("playstyles"), snap.get("selected_style"),
                                  snap.get("owned_items", ()), snap.get("suggested_style"), show_win,
-                                 snap.get("live_connected", False), snap.get("ability_levels"), snap.get("ability_haste"))
+                                 snap.get("live_connected", False), snap.get("ability_levels"),
+                                 snap.get("ability_haste"), picked_augments=snap.get("picked_augments", ()),
+                                 suggested_reason=snap.get("suggested_reason"), suggested_detail=snap.get("suggested_detail"),
+                                 augment_names=snap.get("augment_names"))
         picks = match_notes.augment_links(snap)
         self.augment_record.setText(picks)
         self.augment_record.setVisible(bool(picks))
@@ -1716,9 +1719,9 @@ class MainWindow(QMainWindow):
                 lab.setToolTip("")
             return
         waiting = any(pending or ())
-        pk = recommend.pentakill_text(ev.get("pentakill")) if not waiting else ""
-        advice = "卡片更新中，等待识别确认" if waiting else ev['advice']
-        self.offer_advice.setText(f"<b style='font-size:15px'>{advice}</b>"
+        pk = recommend.pentakill_text(ev.get("pentakill")) if show_win and not waiting else ""
+        advice = "卡片更新中，等待识别确认" if waiting else recommend.advice_text(ev, show_win)
+        self.offer_advice.setText(f"<b style='font-size:15px'>{escape(advice)}</b>"
                                   + (f"<br><span style='color:#7a4fd0'>{escape(pk)}</span>" if pk else ""))
         for lab, r in zip(self.offer_cards, ev["slots"]):
             if hasattr(lab, "setToolTip"):
@@ -1732,6 +1735,8 @@ class MainWindow(QMainWindow):
             if not waiting and r.get("conclusion"):
                 v = r["conclusion"]
                 col = "#187647" if v == "必留·别刷" else "#b44629"
+            if not waiting and (promotion := recommend.promoted_label(r)):
+                v, col = promotion, "#187647"
             lines = [f"<b style='color:{col}'>{v}</b>", f"<b>{r.get('name') or '未识别'}</b>"]
             meta = [RARITY_CN.get(r.get("rarity"), "")]
             if r.get("tier"):
@@ -1741,17 +1746,17 @@ class MainWindow(QMainWindow):
                 note = recommend.NEW_NOTE if r.get("basis") == "new" else recommend.NODATA_NOTE
                 lines.append(f"<span style='color:#777'>{note}</span>")
             if r.get("basis") == "pbe":
-                pbe = f"测试服 {r['pbe_games']} 局 · 胜率 {_pct(r['pbe_win'])}，" if r.get("pbe_games") else ""
+                pbe = f"测试服 {r['pbe_games']} 局 · 胜率 {_pct(r['pbe_win'])}，" if show_win and r.get("pbe_games") else ""
                 lines.append(f"<span style='color:#777'>{pbe}{recommend.PBE_NOTE}</span>")
             if r.get("score") is not None:
-                s = f"{r['score']:+.1f}"
+                s = ("单卡 " if r.get("synergy_promoted") else "") + f"{r['score']:+.1f}"
                 if show_win and recommend.win_text(r):
                     s += " · " + recommend.win_text(r)
                 if r.get("thin") or r.get("sample_warning"):
                     warn = "⚠ 样本太少" if r.get("thin") == "too_few" else "样本偏少"
                     s += f" · <span style='color:#ff7a6b'>{warn}</span>"
                 lines.append(s)
-            badges = recommend.synergy_badges(r)
+            badges = recommend.synergy_badges(r, show_win)
             badges.extend(f"{tag}·{name}" for tag, _, name in r.get("special_matches", ()))
             if badges:
                 lines.append("<b style='color:#8a5a00'>" + escape(" · ".join(badges)) + "</b>")
