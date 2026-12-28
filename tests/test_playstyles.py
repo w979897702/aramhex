@@ -1,9 +1,11 @@
 """多流派只使用合成响应，包含缓存过期、换版本和离线安装。"""
 import json
+from dataclasses import replace
 from threading import Event
 
 import pytest
 
+from lolhex import item_sets
 from lolhex.config import Settings
 from lolhex.data import playstyles as ps
 from lolhex.engine import Engine
@@ -60,6 +62,251 @@ def test_invalid_fields_and_resource_paths():
         ps.static_bytes("data/../api/private.json", 1024)
     assert ps._ICON.fullmatch("assets/resources/items/4.5bbb.webp")
     assert ps._guides(documents()["index.json"]) == {"17": "teemo"}
+
+
+def luden_documents():
+    data = documents()
+    for build in data["heroes/teemo.json"]["builds"]:
+        build["items"]["core"] = [{"id": 6655}, {"id": 3089}]
+    special = data["special-plays/teemo.json"]
+    special["assets"]["items"]["卢登"] = 6655
+    special["categories"][0]["methods"][0]["recommendedItems"] = ["法帽", "卢登"]
+    data["resources/items.json"]["2503"] = {
+        "name": "黯炎火炬", "icon": "assets/resources/items/2503.webp", "priceTotal": 2800,
+        "descriptionBlocks": [{"spans": [{"text": "装备说明"}]}]}
+    return data
+
+
+def test_torch_updates_all_builds_shop_and_fingerprints():
+    data = luden_documents()
+    original = ps.parse_hero(data["heroes/teemo.json"], special=data["special-plays/teemo.json"])
+    rows = [{"key": "6655", "games": 1000, "wins": 510, "win": .51},
+            {"key": 2503, "games": 1000, "wins": 511, "win": .511}]
+    styles = ps.prefer_torch(original, rows, data["resources/items.json"])
+    torch = ps.ItemEntry(2503, "黯炎火炬", "assets/resources/items/2503.webp", 2800, "装备说明")
+    for build in styles.builds:
+        assert build.core[0] == build.items[0] == torch
+    assert styles.specials[0].items[-1] == torch
+    assert original.select().core[0].id == 6655 and original.specials[0].items[-1].id == 6655
+    assert ps.prefer_torch(styles, rows) is styles
+    sets = item_sets.build_item_sets("17", "提莫", styles)
+    assert len(sets) == 4
+    for row in sets:
+        ids = [item["id"] for block in row["blocks"] for item in block["items"]]
+        assert ids.count("2503") == 1 and "6655" not in ids
+    before = item_sets.block_fingerprints("17", original)
+    after = item_sets.block_fingerprints("17", styles)
+    assert before.keys() == after.keys() and all(before[k] != after[k] for k in before)
+
+
+@pytest.mark.parametrize("luden,torch", [
+    ({"games": 1000, "win": .51}, {"games": 1000, "win": .5}),
+    ({"games": 1000, "win": .5}, {"games": 1000, "win": .5}),
+    ({"games": 999, "win": .5}, {"games": 1000, "win": .6}),
+    ({"games": 1000, "win": .5}, {"games": 999, "win": .6}),
+    ({}, {"games": 1000, "win": .6}),
+    ({"games": 1000, "win": .5}, {"games": 1000, "wins": 1001}),
+    ({"games": 1000, "win": .5}, {"games": 1000, "win": float("nan")}),
+])
+def test_torch_requires_both_samples_and_strict_advantage(luden, torch):
+    original = ps.parse_hero(luden_documents()["heroes/teemo.json"])
+    assert ps.prefer_torch(original, {6655: luden, "2503": torch}) is original
+
+
+@pytest.mark.parametrize("first,last", [(2503, 6655), (6655, 2503)])
+def test_torch_stable_deduplication_by_base_item(first, last):
+    original = ps.parse_hero(luden_documents()["heroes/teemo.json"])
+    entries = tuple(ps.ItemEntry(i, str(i)) for i in (first, 3089, last, 3003, 3040))
+    build = replace(original.select(), core=entries[:3], items=entries, starter=entries, boots=entries)
+    original = replace(original, builds=(build,))
+    rows = {"6655": {"games": 2000, "wins": 900}, "2503": {"games": 1000, "wins": 460}}
+    result = ps.prefer_torch(original, rows).select()
+    assert [i.id for i in result.core] == [2503, 3089]
+    assert [i.id for i in result.items] == [2503, 3089, 3003]
+    assert result.items[0].name == "黯炎火炬" and result.items[0].price
+    assert result.starter == entries and result.boots == entries
+
+
+UPGRADES = [(6655, 2503), (3118, 2503), (3094, 3046), (2504, 4401), (6676, 3032)]
+
+
+def upgrade_styles(*ids):
+    items = tuple(ps.ItemEntry(i, str(i)) for i in ids)
+    build = ps.PlaystyleBuild("crit", "暴击流", core=items[:3], items=items)
+    special = ps.SpecialPlay("01", "特殊路线", "", (), (), items)
+    return ps.HeroPlaystyles("17", "teemo", "crit", (build,), (special,))
+
+
+@pytest.mark.parametrize("src,dst", UPGRADES)
+def test_upgrade_pairs_replace_in_order_and_sync_shop(src, dst):
+    original = upgrade_styles(src, 3089, dst)
+    rows = {src: {"games": 1000, "wins": 500}, str(dst): {"games": 1000, "wins": 501}}
+    path = f"assets/resources/items/{dst}.webp"
+    meta = {str(dst): {"icon": path, "desc": "装备效果"}}
+    result = ps.prefer_upgrades(original, rows, meta)
+    assert ps.prefer_torch(original, rows, meta) == result
+    assert result.select().core == result.select().items == result.specials[0].items
+    assert [i.id for i in result.select().core] == [dst, 3089]
+    first = result.select().core[0]
+    assert first.icon_path == path and first.name == ps.item_metadata()[str(dst)]["name"]
+    assert first.price and first.desc == "装备效果"
+    assert original.select().core[0].id == src
+    plans = item_sets.build_item_sets("17", "提莫", result)
+    assert len(plans) == 2
+    for plan in plans:
+        assert [i["id"] for b in plan["blocks"] for i in b["items"]] == [str(dst), "3089"]
+    assert ps.prefer_upgrades(result, rows) is result
+
+
+@pytest.mark.parametrize("src,dst", UPGRADES)
+@pytest.mark.parametrize("games_a,games_b,rate_b", [
+    (999, 1000, .60), (1000, 999, .60), (1000, 1000, .50), (1000, 1000, .49),
+])
+def test_each_upgrade_requires_two_full_samples_and_higher_rate(src, dst, games_a, games_b, rate_b):
+    styles = upgrade_styles(src)
+    rows = [{"item": str(src), "games": games_a, "win": .50},
+            {"item": str(dst), "games": games_b, "win": rate_b}]
+    assert ps.prefer_upgrades(styles, rows) is styles
+
+
+def test_shared_target_compares_independently_and_deduplicates():
+    styles = upgrade_styles(3118, 3089, 6655, 3094, 2504, 6676)
+    rows = {i: {"games": 1000, "win": .5} for i, _ in UPGRADES}
+    rows.update({i: {"games": 1000, "win": .6} for _, i in UPGRADES})
+    result = ps.prefer_upgrades(styles, rows)
+    assert [i.id for i in result.select().core] == [2503, 3089]
+    assert [i.id for i in result.select().items] == [2503, 3089, 3046, 4401, 3032]
+    assert result.select().items == result.specials[0].items
+    rows[3118]["win"] = .61
+    rows[3046]["games"] = 999
+    result = ps.prefer_upgrades(styles, rows)
+    assert [i.id for i in result.select().items] == [3118, 3089, 2503, 3094, 4401, 3032]
+
+
+def test_lethality_protects_collector_only_on_matching_builds_and_specials():
+    styles = upgrade_styles(6676, 3094)
+    build, special = styles.select(), styles.specials[0]
+    styles = replace(styles, builds=(build, replace(build, key="Lethality", name="爆发流"),
+                                     replace(build, key="ad", name="穿甲秒杀流"),
+                                     replace(build, key="as", name="攻速特效流")),
+                     specials=(special, replace(special, id="02", name="极限穿甲")))
+    rows = {i: {"games": 1000, "win": rate}
+            for i, rate in [(6676, .5), (3032, .6), (3094, .5), (3046, .6)]}
+    result = ps.prefer_upgrades(styles, rows)
+    expected = [3032, 6676, 6676, 3032, 3032, 6676]
+    for build, first in zip(result.builds + result.specials, expected, strict=True):
+        assert [i.id for i in build.items] == [first, 3046]
+        if isinstance(build, ps.PlaystyleBuild):
+            assert build.core == build.items
+    plans = item_sets.build_item_sets("17", "提莫", result)
+    assert [int(p["blocks"][0]["items"][0]["id"]) for p in plans] == expected
+
+
+def test_fallback_uses_full_item_stats_not_only_six_display_rows(store, monkeypatch):
+    from lolhex.panel import hero_panel
+    rows = [{"item": str(i), "games": 2000, "win": .5} for i in range(1001, 1007)]
+    rows += [{"item": "6655", "games": 1500, "win": .51}, {"item": "2503", "games": 1000, "win": .52},
+             {"item": "2504", "games": 1000, "win": .5}, {"item": "4401", "games": 1000, "win": .55}]
+    monkeypatch.setattr(store, "hero_items", lambda hid: (rows, "测试"))
+    monkeypatch.setattr(store, "core_builds", lambda hid: [{"items": ["6655", "2504", "3089"]}])
+    try:
+        panel = hero_panel(store, "17", allow_network=False)
+        assert len(panel["item_stats"]) == 6
+        assert panel["builds"]["core"][0]["items"][0]["id"] == "6655"
+        styles = panel["playstyles"]
+        assert styles.source == "fallback"
+        assert styles.select().items[0].id == styles.select().core[0].id == 2503
+        assert styles.select().items[1].id == styles.select().core[1].id == 4401
+    finally:
+        store.playstyles.close()
+
+
+def test_torch_cache_refreshes_after_deferred_dataset_and_band_change(tmp_path, no_network, monkeypatch):
+    from lolhex.data.public import PublicStore
+    store = PublicStore(tmp_path / "data", check_updates=False, defer_dataset=True)
+    cache = store.playstyles
+    data = luden_documents()
+    for build in data["heroes/teemo.json"]["builds"]:
+        build["items"]["core"].append({"id": 3094})
+    calls = []
+
+    def fetch(path):
+        calls.append(path)
+        return data[path]
+
+    cache.fetch = fetch
+    cache.enable(True)
+    try:
+        cache._load("17")
+        assert cache.get("17").select().core[0].id == 6655
+        deadline = cache._next["17"]
+        before = calls.copy()
+        store.load_initial_dataset()
+        assert store.dataset is not None
+
+        def hero_items(hid):
+            assert hid == "17"
+            return [{"item": "6655", "games": 1000, "win": .5},
+                    {"item": "2503", "games": 1000, "win": .4 if store.band else .6},
+                    {"item": "3094", "games": 1000, "win": .5},
+                    {"item": "3046", "games": 1000, "win": .6 if store.band else .4}], "测试"
+
+        monkeypatch.setattr(store, "hero_items", hero_items)
+        for band, expected in ((None, 2503), ("high", 6655), (None, 2503)):
+            store.set_band(band)
+            cache.get("17")
+            cache._pool.submit(lambda: None).result(5)
+            result = cache.get("17")
+            assert result.select().core[0].id == result.specials[0].items[-1].id == expected
+            assert result.select().core[-1].id == (3046 if band else 3094)
+            if expected == 2503:
+                assert result.select().items[0].desc == "装备说明"
+            assert cache._next["17"] == deadline and calls == before
+        assert data["heroes/teemo.json"]["builds"][0]["items"]["core"][0]["id"] == 6655
+    finally:
+        cache.close()
+
+
+def test_torch_early_publish_and_background_recalculation(store, tmp_path, monkeypatch):
+    from threading import get_ident
+
+    engine = Engine(Settings(), home=tmp_path, store=store)
+    cache = store.playstyles
+    data = luden_documents()
+    started, resume = Event(), Event()
+    reads = []
+
+    def fetch(path):
+        if path == "resources/items.json":
+            started.set()
+            assert resume.wait(5)
+        return data[path]
+
+    def hero_items(hid):
+        reads.append(get_ident())
+        rate = .46 if store.dataset.revision == "新统计" else .55
+        return [{"item": "6655", "games": 1000, "win": .5},
+                {"item": "2503", "games": 1000, "win": rate}], "测试"
+
+    monkeypatch.setattr(store, "hero_items", hero_items)
+    cache.fetch = fetch
+    cache.enable(True)
+    try:
+        cache.get("17")
+        assert started.wait(3)
+        assert cache.get("17").select().core[0].id == 2503
+        resume.set()
+        cache._pool.submit(lambda: None).result(5)
+        assert cache.get("17").specials[0].items[-1].id == 2503
+        store.dataset.revision = "新统计"
+        with engine._lock:
+            engine._current_playstyles("17")
+        cache._pool.submit(lambda: None).result(5)
+        assert cache.get("17").select().core[0].id == 6655
+        assert reads and get_ident() not in reads
+    finally:
+        resume.set()
+        engine.stop()
 
 
 def test_async_cache_and_refresh(tmp_path, monkeypatch):

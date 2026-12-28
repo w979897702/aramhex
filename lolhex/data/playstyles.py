@@ -8,7 +8,8 @@ import threading
 import time
 from collections import ChainMap
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +21,18 @@ from ..item_rules import BOOTS, ITEM_CONFLICTS, base_item
 BASE = "https://haidou.zhishitft.cn/"
 log = logging.getLogger(__name__)
 TTL = 6 * 3600
+LUDEN_ID = 6655
+TORCH_ID = 2503
+MIN_GAMES = 1000
+COLLECTOR_ID = 6676
+ITEM_UPGRADES = (
+    (LUDEN_ID, TORCH_ID),  # 卢登的回声 → 黯炎火炬
+    (3118, TORCH_ID),      # 残疫 → 黯炎火炬
+    (3094, 3046),          # 疾射火炮 → 幻影之舞
+    (2504, 4401),          # 败魔 → 自然之力
+    (COLLECTOR_ID, 3032),  # 收集者 → 育恩塔尔荒野箭
+)
+_UPGRADE_IDS = frozenset(iid for pair in ITEM_UPGRADES for iid in pair)
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _ICON = re.compile(r"assets/resources/(?:items|summoner-spells)/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:png|webp)")
 
@@ -172,6 +185,92 @@ def _entries(rows, metadata, *, equipment_data=True):
                         icon if _ICON.fullmatch(icon) else "",
                         _number(data.get("priceTotal") or data.get("total")) or None,
                         desc.strip()[:600] or _text(data.get("desc"), 600))
+
+
+def _item_rates(rows):
+    """兼容面板装备行和按装备编号索引的原始统计表。"""
+    if isinstance(rows, tuple) and len(rows) == 2 and isinstance(rows[1], str):
+        rows, _ = rows  # PublicStore.hero_items 同时返回来源标签。
+    if isinstance(rows, dict):
+        pairs = rows.items()
+    else:
+        pairs = ((row.get("item", row.get("key")), row) for row in rows or () if isinstance(row, dict))
+    rates = {}
+    for key, row in pairs:
+        iid = _number(key)
+        if iid not in _UPGRADE_IDS or not isinstance(row, dict):
+            continue
+        games = _number(row.get("games"))
+        if games < MIN_GAMES:
+            continue
+        if "wins" in row:
+            wins = row["wins"]
+            if type(wins) is not int or not 0 <= wins <= games:
+                continue
+            rates[iid] = wins / games
+        else:
+            rate = _rate(row.get("win", row.get("win_rate")))
+            if rate is not None:
+                rates[iid] = rate
+    return rates
+
+
+def prefer_upgrades(styles, item_rows, metadata=None):
+    """按本英雄当前分段的胜率逐对比较，只调整同槽位推荐，保留原始资料。"""
+    if not styles:
+        return styles
+    rates = _item_rates(item_rows)
+    upgrades = {src: dst for src, dst in ITEM_UPGRADES
+                if src in rates and dst in rates and rates[dst] > rates[src]}
+    if not upgrades:
+        return styles
+
+    metadata = metadata or {}
+    replacements = {}
+
+    def entry(iid):
+        if iid not in replacements:
+            key = str(iid)
+            details = {**_dict(item_metadata().get(key)), **_dict(metadata.get(key, metadata.get(iid)))}
+            replacements[iid] = next(_entries([{"id": iid}], {key: details}))
+        return replacements[iid]
+
+    def swap(entries, lethality):
+        changes = {i.id: upgrades[i.id] for i in entries
+                   if i.id in upgrades and not (lethality and i.id == COLLECTOR_ID)}
+        if not changes:
+            return entries
+        # 原方案已有替代装时，无论它在原装备之前还是之后，都沿用首次出现的位置。
+        targets = {iid: entry(iid) for iid in changes.values()}
+        seen, result = set(), []
+        for item in entries:
+            item = targets.get(changes.get(item.id, item.id), item)
+            base = base_item(item.id)
+            if base not in seen:
+                result.append(item)
+                seen.add(base)
+        return tuple(result)
+
+    def adjust(build):
+        lethality = build.key.lower() == "lethality" or "穿甲" in build.name
+        items = swap(build.items, lethality)
+        if isinstance(build, SpecialPlay):
+            return build if items is build.items else replace(build, items=items)
+        core = swap(build.core, lethality)
+        if core is build.core and items is build.items:
+            return build
+        return replace(build, core=core, items=items)
+
+    builds = tuple(map(adjust, styles.builds))
+    specials = tuple(map(adjust, styles.specials))
+    if not replacements:
+        return styles
+    return replace(styles, builds=builds, specials=specials)
+
+
+def prefer_torch(styles, item_rows, metadata=None):
+    """兼容旧调用方，所有出装入口共用同一套规则。"""
+    return prefer_upgrades(styles, item_rows, metadata)
 
 
 def equipment(rows):
@@ -330,6 +429,7 @@ class PlaystyleCache:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="playstyles")
         self._lock = threading.Lock()
         self._results, self._next, self._pending = {}, {}, set()
+        self._stats_keys = {}
         self._queued = None
         self._latest = None
         self._files = {}
@@ -357,6 +457,12 @@ class PlaystyleCache:
         with self._lock:
             return self._results.get(str(hid))
 
+    def _stats_key(self):
+        # get 可能在引擎锁内调用，只读标记，不触碰资料库锁或延迟加载的统计表。
+        ds = getattr(self.store, "dataset", None)
+        return (id(ds), getattr(ds, "revision", None), getattr(ds, "updated_at", None),
+                getattr(self.store, "band", None))
+
     def get(self, hid):
         hid = str(hid)
         with self._lock:
@@ -364,9 +470,11 @@ class PlaystyleCache:
             if self._queued and self._queued[0] != hid and self._queued[1].cancel():
                 self._pending.discard(self._queued[0])
                 self._queued = None
-            if not self._closed and hid not in self._pending and time.monotonic() >= self._next.get(hid, 0):
+            due = time.monotonic() >= self._next.get(hid, 0)
+            changed = hid in self._stats_keys and self._stats_keys[hid] != self._stats_key()
+            if not self._closed and hid not in self._pending and (due or changed):
                 self._pending.add(hid)
-                self._queued = hid, self._pool.submit(self._load, hid)
+                self._queued = hid, self._pool.submit(self._load, hid, stats_only=not due)
             return self._results.get(hid)
 
     def _file(self, name, remote, valid, network, stamp=""):
@@ -416,15 +524,26 @@ class PlaystyleCache:
             return None
         version, _, date = str(raw.get("_stamp", stamp)).partition("/")
         site_info = {"version": version, "dataDate": date}
-        fallback_items = item_metadata(self.store)
+
+        def publish(meta, special=None, *, initial=False):
+            # 统计与标记取自同一份快照。先释放资料库锁，再发布流派，避免锁顺序倒置。
+            with getattr(self.store, "_lock", nullcontext()):
+                stats_key = self._stats_key()
+                metadata = ChainMap(meta, item_metadata(self.store))
+                rows = self.store.hero_items(hid) if hasattr(self.store, "hero_items") else []
+            result = prefer_upgrades(parse_hero(raw, metadata, special, site_info), rows, metadata)
+            with self._lock:
+                if result and (not initial or hid not in self._results):
+                    if self._results.get(hid) != result:
+                        self._results[hid] = result
+                    self._stats_keys[hid] = stats_key
+            return result
+
         # 先展示常规流派，不等可选图标和特殊玩法请求。刷新时保留上次完整结果。
         if network:
-            core = parse_hero(raw, fallback_items, site=site_info)
-            with self._lock:
-                if core:
-                    self._results.setdefault(hid, core)
-                if self._latest not in (hid, None):
-                    return None
+            publish({}, initial=True)
+            if self._latest not in (hid, None):
+                return None
         meta = self._file("items.json", "resources/items.json",
                           lambda x: any(k.isdigit() and isinstance(v, dict) for k, v in x.items()), network, stamp)
         if network and self._latest not in (hid, None):
@@ -438,23 +557,24 @@ class PlaystyleCache:
             special = self._file(f"specials/{slug}.json", f"special-plays/{slug}.json",
                                  lambda x: isinstance(x.get("categories"), list) and
                                  _dict(x.get("hero")).get("slug", slug) == slug, network, stamp)
-        return parse_hero(raw, ChainMap(meta, fallback_items), special, site_info)
+        return publish(meta, special)
 
-    def _load(self, hid):
+    def _load(self, hid, stats_only=False):
         result = None
         try:
+            # 数据集或分段切换时从 _files 的原始资料重算，条件不再满足时恢复原装备。
+            # 不重新请求海斗，也不推迟正常的联网刷新。
+            if stats_only:
+                self._read(hid, False)
+                return
             for online in (False, True):
                 if self._closed or (online and not self.online):
                     break
                 if online and self._latest not in (hid, None):
                     break
                 result = self._read(hid, online)
-                if result:
-                    with self._lock:
-                        if self._results.get(hid) != result:
-                            self._results[hid] = result
         finally:
             with self._lock:
-                if self._latest in (hid, None):
+                if not stats_only and self._latest in (hid, None):
                     self._next[hid] = time.monotonic() + (300 if self.online and result and not self._retry else 60)
                 self._pending.discard(hid)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from . import cloud, recommend
-from .data.playstyles import fallback
+from .data.playstyles import fallback, item_metadata, prefer_upgrades
 
 MIN_SHARE = 0.1     # 旧的非核心出装栏目仍按现有规则过滤低出场组合。
 
@@ -99,15 +99,15 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True, pee
         "start": [{**x, "items": [item(i) for i in x["items"]]} for x in by_win(b.get("start", []))],
     }
     # 统计数据里的召唤师技能、装备（数据里有 hero_spells.json / hero_items.json 才有）
-    summoners, sum_src, item_stats = [], "", []
+    summoners, sum_src = [], ""
     if hasattr(store, "hero_spells"):
         spells = store.spells
         rows, sum_src = store.hero_spells(hid)
         summoners = [{**r, "spells": [{"id": x, "name": (spells.get(x) or {}).get("name") or x,
                                        "icon": (spells.get(x) or {}).get("icon")} for x in r["spells"]]}
                      for r in sort_summoners(rows)]
-        rows, _ = store.hero_items(hid)
-        item_stats = [{**r, "item": item(r["item"])} for r in rows[:6]]
+    item_rows, _ = store.hero_items(hid) if hasattr(store, "hero_items") else ([], "")
+    item_stats = [{**r, "item": item(r.get("item", r.get("key")))} for r in item_rows[:6]]
     rank = (store.ranks.get("heroes") or {}).get(hid, {})
     n_heroes = len(store.ranks.get("heroes") or {}) or None
     status = store.status()
@@ -126,9 +126,10 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True, pee
         "summoner_source": sum_src if summoners else "", "summoner_source_date": str(getattr(getattr(store, "dataset", None), "snapshot_at", "") or "")[:10] or None,
         "item_stats": item_stats,
     }
-    dataset = getattr(store, "dataset", None)
-    metadata = dataset.optional_table("item_metadata.json") if hasattr(dataset, "optional_table") else {}
     cache = getattr(store, "playstyles", None)
     current = (cache.peek(hid) if peek else cache.get(hid)) if cache else None
-    panel["playstyles"] = current or fallback(hid, panel, metadata)
+    if not current:
+        metadata = item_metadata(store)
+        current = prefer_upgrades(fallback(hid, panel, metadata), item_rows, metadata)
+    panel["playstyles"] = current
     return panel
