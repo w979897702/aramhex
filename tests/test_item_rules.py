@@ -1,7 +1,7 @@
 import pytest
 
 from lolhex.data.playstyles import ItemEntry, PlaystyleBuild, equipment
-from lolhex.item_rules import early_items, legendary_items
+from lolhex.item_rules import conflicting_owned, early_items, legendary_items
 from lolhex.recommend import decorate_destiny
 
 
@@ -13,6 +13,14 @@ def test_tear(target):
     assert not early_items(build, (target,))
     assert not early_items(build, (3070,))
     assert not early_items(PlaystyleBuild("ap", "法师", starter=(ItemEntry(3070, "泪"),), items=gear), ())
+
+
+@pytest.mark.parametrize("other", [3135, 3137, 3302])
+def test_bloodletters_conflicts_with_other_magic_pen_items(other):
+    assert conflicting_owned(8010, (other,), {}) == str(other)
+    assert conflicting_owned(other, (8010,), {}) == "8010"
+    items, _ = equipment([ItemEntry(8010, "放血者的诅咒"), ItemEntry(other, "法穿装")])
+    assert [i.id for i in items] == [8010]
 
 
 def test_stacks_and_conflict():

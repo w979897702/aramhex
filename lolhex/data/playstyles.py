@@ -31,8 +31,10 @@ ITEM_UPGRADES = (
     (3094, 3046),          # 疾射火炮 → 幻影之舞
     (2504, 4401),          # 败魔 → 自然之力
     (COLLECTOR_ID, 3032),  # 收集者 → 育恩塔尔荒野箭
+    (6694, 3036),          # 赛瑞尔达的怨恨 → 多米尼克领主的致意
 )
-_UPGRADE_IDS = frozenset(iid for pair in ITEM_UPGRADES for iid in pair)
+BOOT_UPGRADES = tuple((src, dst) for src in (3158, 3020, 3006) for dst in (3008, 3009))
+_UPGRADE_IDS = frozenset(iid for pair in ITEM_UPGRADES + BOOT_UPGRADES for iid in pair)
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _ICON = re.compile(r"assets/resources/(?:items|summoner-spells)/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:png|webp)")
 
@@ -215,14 +217,23 @@ def _item_rates(rows):
     return rates
 
 
-def prefer_upgrades(styles, item_rows, metadata=None):
+def _best_upgrades(pairs, rows):
+    rates = _item_rates(rows)
+    result = {}
+    for src, dst in pairs:
+        # 只与原装和已入围的最佳替代装比较，同胜率保留先列出的候选。
+        if src in rates and dst in rates and rates[dst] > rates[result.get(src, src)]:
+            result[src] = dst
+    return result
+
+
+def prefer_upgrades(styles, item_rows, metadata=None, holdings_rows=None):
     """按本英雄当前分段的胜率逐对比较，只调整同槽位推荐，保留原始资料。"""
     if not styles:
         return styles
-    rates = _item_rates(item_rows)
-    upgrades = {src: dst for src, dst in ITEM_UPGRADES
-                if src in rates and dst in rates and rates[dst] > rates[src]}
-    if not upgrades:
+    upgrades = _best_upgrades(ITEM_UPGRADES, item_rows)
+    boots = _best_upgrades(BOOT_UPGRADES, holdings_rows)
+    if not upgrades and not boots:
         return styles
 
     metadata = metadata or {}
@@ -235,9 +246,8 @@ def prefer_upgrades(styles, item_rows, metadata=None):
             replacements[iid] = next(_entries([{"id": iid}], {key: details}))
         return replacements[iid]
 
-    def swap(entries, lethality):
-        changes = {i.id: upgrades[i.id] for i in entries
-                   if i.id in upgrades and not (lethality and i.id == COLLECTOR_ID)}
+    def swap(entries, rules):
+        changes = {i.id: rules[i.id] for i in entries if i.id in rules}
         if not changes:
             return entries
         # 原方案已有替代装时，无论它在原装备之前还是之后，都沿用首次出现的位置。
@@ -252,14 +262,16 @@ def prefer_upgrades(styles, item_rows, metadata=None):
         return tuple(result)
 
     def adjust(build):
-        lethality = build.key.lower() == "lethality" or "穿甲" in build.name
-        items = swap(build.items, lethality)
+        rules = upgrades
+        if build.key.lower() == "lethality" or "穿甲" in build.name:
+            rules = {k: v for k, v in upgrades.items() if k != COLLECTOR_ID}
         if isinstance(build, SpecialPlay):
+            items = swap(build.items, rules | boots)
             return build if items is build.items else replace(build, items=items)
-        core = swap(build.core, lethality)
-        if core is build.core and items is build.items:
+        core, items, shoes = swap(build.core, rules), swap(build.items, rules), swap(build.boots, boots)
+        if core is build.core and items is build.items and shoes is build.boots:
             return build
-        return replace(build, core=core, items=items)
+        return replace(build, core=core, items=items, boots=shoes)
 
     builds = tuple(map(adjust, styles.builds))
     specials = tuple(map(adjust, styles.specials))
@@ -531,7 +543,8 @@ class PlaystyleCache:
                 stats_key = self._stats_key()
                 metadata = ChainMap(meta, item_metadata(self.store))
                 rows = self.store.hero_items(hid) if hasattr(self.store, "hero_items") else []
-            result = prefer_upgrades(parse_hero(raw, metadata, special, site_info), rows, metadata)
+                holdings = self.store.hero_item_holdings(hid) if hasattr(self.store, "hero_item_holdings") else []
+            result = prefer_upgrades(parse_hero(raw, metadata, special, site_info), rows, metadata, holdings)
             with self._lock:
                 if result and (not initial or hid not in self._results):
                     if self._results.get(hid) != result:

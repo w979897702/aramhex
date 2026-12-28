@@ -156,9 +156,10 @@ def counter_key(hint):
     return hint
 
 
-def counter_hints(enemies, heroes, metadata, enemy_scores=()):
+def enemy_profile(enemies, heroes, metadata, enemy_scores=()):
     """每件输出成装每类计一票。双修持平不猜，无输出成装才参考职业。"""
     heal = magic = physical = tank = steel = 0
+    squishy = 0
     threat = None
     for index, (hid, items) in enumerate(enemies):
         ap_items = ad_items = 0
@@ -180,7 +181,10 @@ def counter_hints(enemies, heroes, metadata, enemy_scores=()):
         heal += bool(hid in HEALERS or tags & {"LifeSteal", "SpellVamp"})
         heart = 3084 in items or 223084 in items
         steel += heart
-        tank += heart or "tank" in ((heroes.get(hid) or {}).get("roles") or ())
+        roles = set((heroes.get(hid) or {}).get("roles") or ())
+        tank += heart or "tank" in roles
+        # 缺英雄资料、前排战士或出了心之钢时，不能根据零坦克推断为全脆皮。
+        squishy += bool(roles) and not heart and not roles.intersection(("tank", "fighter"))
         score = enemy_scores[index] if enemy_scores and index < len(enemy_scores) else None
         name = (heroes.get(hid) or {}).get("name")
         if score and name:
@@ -188,6 +192,17 @@ def counter_hints(enemies, heroes, metadata, enemy_scores=()):
             lead = kills - deaths
             if kills >= 6 and lead >= 4 and (not threat or (lead, kills) > threat[:2]):
                 threat = lead, kills, deaths, name, ap, ad
+    return dict(tank_count=tank, magic_count=magic, physical_count=physical, heal_count=heal,
+                all_squishy=len(enemies) == squishy == 5, steel_count=steel, threat=threat)
+
+
+def counter_hints(enemies, heroes, metadata, enemy_scores=()):
+    return profile_hints(enemy_profile(enemies, heroes, metadata, enemy_scores))
+
+
+def profile_hints(profile):
+    magic, physical = profile["magic_count"], profile["physical_count"]
+    threat = profile["threat"]
     notes = []
     if threat:
         _, kills, deaths, name, ap, ad = threat
@@ -199,8 +214,8 @@ def counter_hints(enemies, heroes, metadata, enemy_scores=()):
         notes.append(f"敌方偏法伤{ratio} · 魔抗")
     if physical >= 3:
         notes.append(f"敌方偏物理{ratio} · 护甲")
-    if heal >= 2:
+    if profile["heal_count"] >= 2:
         notes.append("回复较多 · 重伤")
-    if steel >= 2 or tank >= 3:
+    if profile["steel_count"] >= 2 or profile["tank_count"] >= 3:
         notes.append("多坦克或心之钢 · 切坦、对应穿透")
     return tuple(notes)

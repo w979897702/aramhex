@@ -583,6 +583,58 @@ def _add_file(folder, name, obj):
     (folder / "latest.json").write_text(_json.dumps(m), encoding="utf-8")
 
 
+@pytest.mark.parametrize("band", ["casual", "mid", "high"])
+def test_missing_band_equipment_uses_overall_stats_for_panel_and_shop(store, monkeypatch, band):
+    from lolhex.item_sets import build_item_sets
+    from lolhex.panel import hero_panel
+
+    folder = store.dataset.folder
+    _add_file(folder, "hero_items.json", {"17": {"6694": {"games": 2000, "wins": 1000},
+                                                 "3036": {"games": 1000, "wins": 550},
+                                                 "3089": {"games": 1500, "wins": 810}}})
+    _add_file(folder, "hero_item_holdings.json", {"17": {"3020": {"games": 2000, "wins": 1000},
+                                                         "3009": {"games": 1000, "wins": 550}}})
+    store.dataset = Dataset(folder, "测试")
+    store.set_band(band)
+    assert store.effective_band() == band
+    monkeypatch.setattr(store, "hero", lambda *a, **kw: {"builds": {"shoes": [{"item": "3020", "win": .5}]}})
+    monkeypatch.setattr(store, "core_builds", lambda hid: [{"items": ["6694"]}])
+    panel = hero_panel(store, "17", allow_network=False, peek=True)
+    assert [r["item"]["id"] for r in panel["item_stats"]] == ["6694", "3089", "3036"]
+    styles = panel["playstyles"]
+    assert styles.source == "fallback"
+    assert [i.id for i in styles.select().items] == [3036, 3089]
+    assert [i.id for i in styles.select().boots] == [3009]
+    plan, = build_item_sets("17", "提莫", styles)
+    assert [i["id"] for block in plan["blocks"] for i in block["items"]] == ["3036", "3089", "3009"]
+
+
+def test_holdings_validate_and_prefer_available_band_tables(store):
+    name = "hero_item_holdings.json"
+    assert store.hero_item_holdings("17") == ([], store.label())
+    folder = store.dataset.folder
+    for file in (name, "hero_items.json"):
+        _add_file(folder, file, {"17": {"3020": {"games": 1000, "wins": 500},
+                                         "3009": {"games": 1000, "wins": True}}})
+    store.dataset = Dataset(folder, "测试")
+    assert store.hero_item_holdings("17") == ([{"item": "3020", "games": 1000, "win": .5}], store.label())
+    store.set_band("high")
+    assert store.hero_item_holdings("17")[0] == store.hero_items("17")[0] == [
+        {"item": "3020", "games": 1000, "win": .5}]
+    _add_file(folder, "bands/high/" + name, {"17": {"3009": {"games": 1200, "wins": 660}}})
+    store.dataset = Dataset(folder, "测试")
+    assert store.hero_item_holdings("17") == ([{"item": "3009", "games": 1200, "win": .55}], store.label())
+    assert store.hero_items("17")[0][0]["item"] == "3020"
+    _add_file(folder, "bands/high/hero_items.json", {"17": {"3135": {"games": 1000, "wins": 600}}})
+    store.dataset = Dataset(folder, "测试")
+    assert store.hero_items("17")[0] == [{"item": "3135", "games": 1000, "win": .6}]
+    for file in (name, "bands/high/" + name):
+        _add_file(folder, file, {"17": []})
+        with pytest.raises(DatasetError, match="无效英雄记录"):
+            Dataset(folder, "测试")
+        _add_file(folder, file, {})
+
+
 def test_optional_spells_and_items_files(store):
     # 1.1.1（A12）：数据里有 hero_spells.json / hero_items.json 就显示，没有就跳过
     from lolhex.data.public import Dataset

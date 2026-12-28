@@ -171,7 +171,7 @@ def _validate_dataset_shape(folder: Path, manifest: dict) -> None:
             _validate_table_shape(name, _read(folder / name))
         elif name.startswith("bands/") and name.endswith("/hero_augments.json"):
             _validate_table_shape(name, _read(folder / name), augment=True)
-        elif name.rsplit("/", 1)[-1] in ("hero_spells.json", "hero_items.json"):
+        elif name.rsplit("/", 1)[-1] in ("hero_spells.json", "hero_items.json", "hero_item_holdings.json"):
             # 可选表（含分段里的）只校验到「英雄 → 对象」这一层；每行坏数据由面板过滤，保留能用的行
             value = _read(folder / name)
             if not isinstance(value, dict):
@@ -868,7 +868,7 @@ class PublicStore(DataStore):
                 "band": band, "band_label": BANDS.get(band)}
 
     def _hero_rows(self, name: str, hero_id: str) -> tuple[list[dict], str]:
-        """hero_spells / hero_items 里这个英雄的各行：[{key, games, wins, win}]，按局数从多到少。"""
+        """召唤师技能、装备及持有统计按局数降序返回，缺分段表时读取同名全体表。"""
         if not self.dataset:
             return [], ""
         band = self.effective_band()
@@ -878,7 +878,7 @@ class PublicStore(DataStore):
             if not isinstance(x, dict):
                 continue
             g, w = x.get("games"), x.get("wins")
-            if isinstance(g, int) and g > 0 and isinstance(w, int) and 0 <= w <= g:
+            if type(g) is int and g > 0 and type(w) is int and 0 <= w <= g:
                 rows.append({"key": str(key), "games": g, "wins": w, "win": w / g})
         rows.sort(key=lambda r: -r["games"])
         return rows, self.label()
@@ -895,6 +895,11 @@ class PublicStore(DataStore):
     def hero_items(self, hero_id: str) -> tuple[list[dict], str]:
         """统计数据里的装备（hero_items.json：英雄 → 装备 ID → 局数/胜场）。没有这个文件返回 []。"""
         rows, label = self._hero_rows("hero_items.json", hero_id)
+        return [{"item": r["key"], "games": r["games"], "win": r["win"]} for r in rows], label
+
+    def hero_item_holdings(self, hero_id: str) -> tuple[list[dict], str]:
+        """局末持有统计包含鞋子。缺表时不借用其他装备统计。"""
+        rows, label = self._hero_rows("hero_item_holdings.json", hero_id)
         return [{"item": r["key"], "games": r["games"], "win": r["win"]} for r in rows], label
 
     def equipment_band(self) -> str | None:

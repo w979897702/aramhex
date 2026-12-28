@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cloud, comp, i18n, lcu, recommend
+from . import cloud, comp, i18n, item_rules, lcu, recommend
 from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore, balance_text
@@ -631,11 +631,13 @@ class Engine(ItemSetSync):
             cs = s["champ_select"]
             if s["mode_allowed"]:
                 cs["notes"] = comp.select_notes(cs, self.store, own_styles, self.settings.show_winrate)
+        profile = {}
         if match and s.get("phase") == "ingame" and s["mode_allowed"]:
             if match.live_connected and match.enemies:
                 enemies = [(self.store.resolve_hero(name), items) for name, items in match.enemies]
                 s["enemy_scores"] = match.enemy_scores
-                hints = comp.counter_hints(enemies, self.store.heroes, item_metadata(self.store), match.enemy_scores)
+                profile = comp.enemy_profile(enemies, self.store.heroes, item_metadata(self.store), match.enemy_scores)
+                hints = comp.profile_hints(profile)
                 dismissed = s.get("dismissed_counters", ())
                 s["counter_hints"] = tuple(x for x in hints if comp.counter_key(x) not in dismissed)
         if s.get("evaluation"):
@@ -645,10 +647,17 @@ class Engine(ItemSetSync):
                 if desc:
                     row["desc"] = desc
         if match and s.get("evaluation"):
+            metadata = item_metadata(self.store)
+            context = None
+            if (s["own_stats"] and s["hero_id"] == s["actual_hero_id"]
+                    and s["evaluation"].get("hero_id") == s["hero_id"]):
+                context = dict(level=match.level, enemies_profile=profile, ability_haste=match.ability_haste,
+                               crit_full=item_rules.crit_is_full(match.crit_chance, match.owned_items, metadata,
+                                                                 match.picked_augments, match.fractional_crit_seen))
             recommend.decorate_synergies(s.get("evaluation"), styles, match.owned_items,
                                          match.picked_augments, s.get("selected_style"),
                                          augment_names=s.get("augment_names"), show_winrate=self.settings.show_winrate,
-                                         metadata=item_metadata(self.store))
+                                         metadata=metadata, context=context)
             recommend.decorate_destiny(s.get("evaluation"), s.get("selected_style"), match.first_legendary,
                                        styles)
         s["data"] = self.store.status()

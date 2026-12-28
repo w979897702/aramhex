@@ -379,6 +379,12 @@ class BadgeLayer(_Layer):
             if r.get("special_matches"):
                 tag, _, name = r["special_matches"][0]
                 badges.append(f"{tag}·{name[:7]}")
+            # 局势标签短且数量有界，四卡时优先完整保留，长连携说明另起一行。
+            if r.get("context_badges") and fm_small.horizontalAdvance("  ".join(badges)) > limit - 16:
+                for badge in r["context_badges"]:
+                    if len(badges) == 1 or fm_small.horizontalAdvance("  ".join(badges)) <= limit - 16:
+                        break
+                    lines.append(badges.pop(0))
             if badges:
                 lines.append("  ".join(badges))
             # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
@@ -436,7 +442,8 @@ class BadgeLayer(_Layer):
             p.setFont(f_small)
             p.setPen(QColor(225, 228, 235))
             for k, ln in enumerate(lines):
-                synergy = k == len(lines) - 1 and (r.get("special_matches") or recommend.synergy_badges(r))
+                synergy = (ln in r.get("context_badges", ()) or
+                           k == len(lines) - 1 and (r.get("special_matches") or recommend.synergy_badges(r)))
                 p.setPen(QColor("#ffdc80" if synergy else "#b9c4d4" if k else "#edf3fa"))
                 p.drawText(QRect(rect.x() + 4, rect.y() + 28 + 18 * k, rect.width() - 8, 18), Qt.AlignHCenter,
                            fm_small.elidedText(ln, Qt.ElideRight, rect.width() - 8))

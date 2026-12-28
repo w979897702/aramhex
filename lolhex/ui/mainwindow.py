@@ -1864,10 +1864,12 @@ class MainWindow(QMainWindow):
                 lines.append("流派首件 · " + escape("、".join(preferred)))
             if hint.get("inventory_note"):
                 lines.append(escape(hint["inventory_note"]))
-            if r.get("desc"):
-                desc = escape(r["desc"]).replace("\n", "<br>")
+            desc = escape(r.get("desc") or "").replace("\n", "<br>")
+            context = escape(" · ".join(r.get("context_badges", ())))
+            if desc:
                 lines.append(desc)
-                lab.setToolTip("<p>" + desc + "</p>")
+            if context or desc:
+                lab.setToolTip((f"<b>{context}</b>" if context else "") + (f"<p>{desc}</p>" if desc else ""))
             lab.setText("<br>".join(lines))
 
     # ---------- 窗口行为 ----------

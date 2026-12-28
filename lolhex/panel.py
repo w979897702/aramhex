@@ -130,6 +130,7 @@ def hero_panel(store, hero_key, k: int = 300, *, allow_network: bool = True, pee
     current = (cache.peek(hid) if peek else cache.get(hid)) if cache else None
     if not current:
         metadata = item_metadata(store)
-        current = prefer_upgrades(fallback(hid, panel, metadata), item_rows, metadata)
+        holdings = store.hero_item_holdings(hid) if hasattr(store, "hero_item_holdings") else []
+        current = prefer_upgrades(fallback(hid, panel, metadata), item_rows, metadata, holdings)
     panel["playstyles"] = current
     return panel

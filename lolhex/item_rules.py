@@ -7,7 +7,7 @@ from .archmage import HASTE_CAP
 BOOTS = {1001, 3005, 3006, 3008, 3009, 3020, 3047, 3111, 3117, 3158}
 SPELLBLADE = {3078, 3100, 3508, 6662}  # 可购买多件，但咒刃被动不叠加
 ITEM_CONFLICTS = ({3036, 3033, 6694}, {3156, 3053, 6673}, {3074, 3748, 6698, 226668},
-                  SPELLBLADE, {3135, 3137, 3302}, {3003, 3004, 3119})
+                  SPELLBLADE, {3135, 3137, 3302, 8010}, {3003, 3004, 3119})
 ITEM_PREREQS = dict.fromkeys((3003, 3040, 3004, 3042, 3119, 3121), 3070)
 # 狂妄在召唤师峡谷和大乱斗的编号不同，统一以本地大乱斗资料的编号匹配。
 HUBRIS_RIFT, HUBRIS_ARAM = 6697, 126697
@@ -61,9 +61,8 @@ def conflicting_owned(item_id, owned, metadata=None):
     return None
 
 
-def stat_warnings(crit_chance, ability_haste, owned=(), metadata=None, picked_augments=(), fractional_crit_seen=False):
+def crit_is_full(crit_chance, owned=(), metadata=None, picked_augments=(), fractional_crit_seen=False):
     """兼容百分数与小数。单独的 1 也可能只表示 1% 暴击，必须有其他佐证。"""
-    warnings = []
     valid = type(crit_chance) in (int, float) and 0 <= crit_chance < 10**9
     full = valid and crit_chance >= 99.9
     if valid and .999 <= crit_chance <= 1.001:
@@ -73,7 +72,12 @@ def stat_warnings(crit_chance, ability_haste, owned=(), metadata=None, picked_au
                 from .data.playstyles import item_metadata
                 metadata = item_metadata()
             full = any("CriticalStrike" in ((metadata.get(str(i)) or {}).get("types") or ()) for i in owned)
-    if full:
+    return full
+
+
+def stat_warnings(crit_chance, ability_haste, owned=(), metadata=None, picked_augments=(), fractional_crit_seen=False):
+    warnings = []
+    if crit_is_full(crit_chance, owned, metadata, picked_augments, fractional_crit_seen):
         warnings.append("暴击率已满 100%，后续无需再补暴击装")
     if type(ability_haste) in (int, float) and HASTE_CAP <= ability_haste < 10**9:
         warnings.append(f"技能急速已达 {HASTE_CAP} 上限，继续堆急速无额外冷却收益")

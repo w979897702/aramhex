@@ -127,7 +127,8 @@ def test_torch_stable_deduplication_by_base_item(first, last):
     assert result.starter == entries and result.boots == entries
 
 
-UPGRADES = [(6655, 2503), (3118, 2503), (3094, 3046), (2504, 4401), (6676, 3032)]
+UPGRADES = [(6655, 2503), (3118, 2503), (3094, 3046), (2504, 4401), (6676, 3032),
+            (6694, 3036)]
 
 
 def upgrade_styles(*ids):
@@ -202,9 +203,65 @@ def test_lethality_protects_collector_only_on_matching_builds_and_specials():
     assert [int(p["blocks"][0]["items"][0]["id"]) for p in plans] == expected
 
 
+@pytest.mark.parametrize("hid", ["266", "81"])
+def test_armor_pen_keeps_serylda_when_better(hid):
+    styles = replace(upgrade_styles(6694), hero_id=hid)
+    rows = {6694: {"games": 1000, "wins": 510}, 3036: {"games": 1000, "wins": 509}}
+    assert ps.prefer_upgrades(styles, rows) is styles
+
+
+@pytest.mark.parametrize("alternatives", [(8010,), (3137,), (8010, 3137)])
+def test_void_staff_stays_in_regular_special_and_shop_builds(alternatives):
+    rows = {i: {"games": 2000, "win": .6} for i in alternatives}
+    rows[3135] = {"games": 2000, "win": .5}
+    original = upgrade_styles(3135)
+    assert ps.prefer_upgrades(original, rows) is original
+    # 同套出装的其他装备仍可正常替换，法穿装保持原位。
+    rows.update({6655: {"games": 2000, "win": .5}, 2503: {"games": 2000, "win": .55}})
+    result = ps.prefer_upgrades(upgrade_styles(3135, 6655), rows)
+    assert result.select().core == result.select().items == result.specials[0].items
+    assert [i.id for i in result.select().core] == [3135, 2503]
+    for plan in item_sets.build_item_sets("17", "提莫", result):
+        assert [i["id"] for b in plan["blocks"] for i in b["items"]] == ["3135", "2503"]
+
+
+@pytest.mark.parametrize("src", [3158, 3020, 3006])
+@pytest.mark.parametrize("winner", [3008, 3009])
+def test_shoes_use_holdings_only_and_sync_shop(src, winner):
+    ids = [src, 3111, 3047, winner]
+    styles = upgrade_styles(*ids)
+    shoes = styles.specials[0].items
+    styles = replace(styles, builds=(replace(styles.select(), boots=shoes, items=(), core=()),))
+    rows = {i: {"games": 1000, "win": .5} for i in ids + [3008, 3009]}
+    rows[winner]["win"] = .55
+    assert ps.prefer_upgrades(styles, rows) is styles
+    result = ps.prefer_upgrades(styles, {}, holdings_rows=rows)
+    assert result.select().boots == result.specials[0].items
+    assert [i.id for i in result.select().boots] == [winner, 3111, 3047]
+    for plan in item_sets.build_item_sets("17", "提莫", result):
+        assert [i["id"] for block in plan["blocks"] for i in block["items"]] == [str(winner), "3111", "3047"]
+    for iid in (src, winner):
+        rows[iid]["games"] = 999
+        assert ps.prefer_upgrades(styles, {}, holdings_rows=rows) is styles
+        rows[iid]["games"] = 1000
+    rows[src]["win"] = .55
+    assert ps.prefer_upgrades(styles, {}, holdings_rows=rows) is styles
+
+
+def test_shoes_collisions_choose_fastest_winning_candidate():
+    styles = upgrade_styles(3158, 3020, 3006, 3089)
+    rows = {i: {"games": 1000, "win": .5} for i in (3158, 3020, 3006, 3008, 3009)}
+    rows[3008]["win"], rows[3009]["win"] = .54, .56
+    result = ps.prefer_upgrades(styles, [], holdings_rows=rows)
+    assert [i.id for i in result.specials[0].items] == [3009, 3089]
+
+
 def test_fallback_uses_full_item_stats_not_only_six_display_rows(store, monkeypatch):
     from lolhex.panel import hero_panel
     rows = [{"item": str(i), "games": 2000, "win": .5} for i in range(1001, 1007)]
+    rows[0]["item"] = "3020"
+    monkeypatch.setattr(store, "hero_item_holdings", lambda hid: (
+        [{"item": "3020", "games": 1000, "win": .5}, {"item": "3009", "games": 1000, "win": .55}], "测试"))
     rows += [{"item": "6655", "games": 1500, "win": .51}, {"item": "2503", "games": 1000, "win": .52},
              {"item": "2504", "games": 1000, "win": .5}, {"item": "4401", "games": 1000, "win": .55}]
     monkeypatch.setattr(store, "hero_items", lambda hid: (rows, "测试"))
@@ -215,6 +272,7 @@ def test_fallback_uses_full_item_stats_not_only_six_display_rows(store, monkeypa
         assert panel["builds"]["core"][0]["items"][0]["id"] == "6655"
         styles = panel["playstyles"]
         assert styles.source == "fallback"
+        assert styles.select().boots[0].id == 3009
         assert styles.select().items[0].id == styles.select().core[0].id == 2503
         assert styles.select().items[1].id == styles.select().core[1].id == 4401
     finally:
@@ -252,6 +310,9 @@ def test_torch_cache_refreshes_after_deferred_dataset_and_band_change(tmp_path, 
                     {"item": "3046", "games": 1000, "win": .6 if store.band else .4}], "测试"
 
         monkeypatch.setattr(store, "hero_items", hero_items)
+        monkeypatch.setattr(store, "hero_item_holdings", lambda hid: (
+            [{"item": "3020", "games": 1000, "win": .5},
+             {"item": "3008", "games": 1000, "win": .55 if store.band else .45}], "测试"))
         for band, expected in ((None, 2503), ("high", 6655), (None, 2503)):
             store.set_band(band)
             cache.get("17")
@@ -259,6 +320,7 @@ def test_torch_cache_refreshes_after_deferred_dataset_and_band_change(tmp_path, 
             result = cache.get("17")
             assert result.select().core[0].id == result.specials[0].items[-1].id == expected
             assert result.select().core[-1].id == (3046 if band else 3094)
+            assert result.select().boots[0].id == (3008 if band else 3020)
             if expected == 2503:
                 assert result.select().items[0].desc == "装备说明"
             assert cache._next["17"] == deadline and calls == before
