@@ -556,6 +556,11 @@ def win_color(win) -> QColor:
 
 def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> str:
     """浮窗/主界面用的一行汇总：待选栏按胜率排序，和自己当前英雄比较。"""
+    def hero_label(row):
+        name = escape(str(row.get("name") or row["hero_id"]))
+        star = "<b style='color:#e5ac35'>✦</b>" if row.get("special_count") else ""
+        return f"{name}{star} {escape(row.get('grade') or '')}"
+
     def tag(row):
         badge = row.get("balance_tag")
         if not badge:
@@ -568,7 +573,7 @@ def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> s
     bench = sorted(cs.get("bench") or [], key=lambda b: -(b.get("win") or 0))
     items = []
     for b in bench:
-        txt = f"{b.get('name') or b['hero_id']} {b.get('grade') or ''}"
+        txt = hero_label(b)
         if show_win and b.get("win") is not None:
             txt += f" {_pct(b['win'])}"
         if show_win and my_win is not None and b.get("win") is not None and b["win"] > my_win:
@@ -577,16 +582,20 @@ def champ_select_summary(cs: dict, show_win: bool = True, *, preview=False) -> s
             txt = "补位·" + txt
         txt += tag(b)
         if preview and str(b["hero_id"]).isdigit():
-            txt = f"<a href='preview:{b['hero_id']}' style='color:#86caff'>{txt}</a>"
+            title = ""
+            if b.get("special_count"):
+                summary = b.get("special_summary") or f"{b['special_count']} 种"
+                title = f" title='特殊玩法：{escape(summary, quote=True)}'"
+            txt = f"<a href='preview:{b['hero_id']}'{title} style='color:#86caff'>{txt}</a>"
         items.append(txt)
     if cs.get("cards"):
         cards = sorted(cs["cards"], key=lambda c: -(c.get("win") or 0))
         return "开局选英雄：" + "、".join(
-            f"{c.get('name') or c['hero_id']} {c.get('grade') or ''}{' ' + _pct(c.get('win')) if show_win else ''}{tag(c)}"
+            f"{hero_label(c)}{' ' + _pct(c.get('win')) if show_win else ''}{tag(c)}"
             for c in cards)
     head = "待选栏"
     if mine:
-        head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}{tag(mine)}）"
+        head += f"（你：{hero_label(mine)}{' ' + _pct(my_win) if show_win else ''}{tag(mine)}）"
     notes = [escape(note) for note in cs.get("notes", ())]
     if items or not notes:
         notes.append(head + ("：" + "、".join(items) if items else ""))

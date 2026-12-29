@@ -123,10 +123,17 @@ def spell_hint(pair, rows, spells):
 
 def select_notes(cs, store, styles, show_winrate=True):
     balance = getattr(store, "aram_balance", {})
+    brief = getattr(getattr(store, "playstyles", None), "special_brief", None)
     for field in ("team", "bench", "cards"):
         for row in cs.get(field, ()):
             stats = balance.get(row["hero_id"])
             row.update(balance_tag=balance_badge(stats), balance_text=balance_text(stats))
+            count, subtitle = brief(row["hero_id"]) if brief else (0, "")
+            if count:
+                row.update(special_count=count, special_summary=subtitle)
+            else:
+                row.pop("special_count", None)
+                row.pop("special_summary", None)
     summary, fills = check_team([r["hero_id"] for r in cs.get("team", ())], cs.get("bench", ()), store.heroes)
     for row in cs.get("bench", ()):
         if row["hero_id"] in fills:

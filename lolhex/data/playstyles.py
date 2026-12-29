@@ -10,6 +10,7 @@ from collections import ChainMap
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,6 +35,7 @@ ITEM_UPGRADES = (
     (6694, 3036),          # 赛瑞尔达的怨恨 → 多米尼克领主的致意
 )
 BOOT_UPGRADES = tuple((src, dst) for src in (3158, 3020, 3006) for dst in (3008, 3009))
+GUARDIANS = {3112: "ap", 3177: "ad", 3184: "ad", 2051: "tank"}
 _UPGRADE_IDS = frozenset(iid for pair in ITEM_UPGRADES + BOOT_UPGRADES for iid in pair)
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _ICON = re.compile(r"assets/resources/(?:items|summoner-spells)/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:png|webp)")
@@ -227,23 +229,99 @@ def _best_upgrades(pairs, rows):
     return result
 
 
-def prefer_upgrades(styles, item_rows, metadata=None, holdings_rows=None):
-    """按本英雄当前分段的胜率逐对比较，只调整同槽位推荐，保留原始资料。"""
+def _starter_role(iid, details):
+    """优先看输出属性，避免把带生命值的法装和战士装归为坦装。"""
+    if iid in GUARDIANS:
+        return GUARDIANS[iid]
+    tags = details.get("types")
+    if not isinstance(tags, (list, tuple)):
+        return None
+    tags = {t for t in tags if isinstance(t, str)}
+    ap = bool(tags & {"SpellDamage", "MagicPenetration", "HealShieldPower"})
+    ad = bool(tags & {"Damage", "CriticalStrike", "ArmorPenetration", "Lethality", "AttackSpeed"})
+    if ap and ad:
+        return "mixed"
+    if ap or ad:
+        return "ap" if ap else "ad"
+    if tags & {"Health", "Armor", "SpellBlock", "MagicResist"}:
+        return "tank"
+    return None
+
+
+def _build_role(build, details):
+    label = f"{build.key} {build.name}".lower()
+    words = set(re.findall("[a-z]+", label))
+    if words & {"hybrid", "mixed"} or any(word in label for word in ("混合", "双修")):
+        return None
+    roles = set()
+    if words & {"ap", "mage", "support", "utility"} or any(w in label for w in ("法师", "法术", "辅助")):
+        roles.add("ap")
+    if (words & {"ad", "adc", "crit", "lethality", "bruiser", "fighter", "assassin"}
+            or build.key.lower() in ("on_hit", "attack_speed")
+            or any(w in label for w in ("暴击", "穿甲", "攻速", "战士", "刺客", "物理"))):
+        roles.add("ad")
+    if "tank" in words or "坦克" in label:
+        roles.add("tank")
+    if not roles:
+        roles = {_starter_role(i.id, details(i.id)) for i in build.core} - {None}
+    return next(iter(roles)) if len(roles) == 1 else None
+
+
+def _guardian_starter(build, rows, details):
+    """同系整套比较。精确基准保留重复小件数量，缺失时按选取率找同系基准。"""
+    original = sorted(i.id for i in build.starter)
+    if not rows or any(i in GUARDIANS for i in original):
+        return None
+    role = _build_role(build, details)
+    if role not in ("ap", "ad", "tank"):
+        return None
+    exact = fallback = candidate = None
+    for row in rows:
+        win, pick, items = _rate(row.get("win")), _rate(row.get("pick")), row.get("items")
+        if win is None or pick is None or pick < .02 or not isinstance(items, (list, tuple)) or not items:
+            continue
+        ids = tuple(map(_number, items))
+        if not all(i and details(i) for i in ids):
+            continue
+        if sorted(ids) == original:
+            if exact is None or pick > exact[0]:
+                exact = pick, win
+            continue
+        if pick < .05 or {_starter_role(i, details(i)) for i in ids} - {None} != {role}:
+            continue
+        count = sum(i in GUARDIANS for i in ids)
+        if count == 1 and (candidate is None or win > candidate[0]):
+            candidate = win, ids
+        elif count == 0 and (fallback is None or pick > fallback[0]):
+            fallback = pick, win
+    baseline = exact or fallback
+    # 用十进制比较官方小数，避免恰好高 0.5 个百分点时因浮点误差漏选。
+    if candidate and baseline and Decimal(str(candidate[0])) - Decimal(str(baseline[1])) >= Decimal("0.005"):
+        return candidate[1]
+    return None
+
+
+def prefer_upgrades(styles, item_rows, metadata=None, holdings_rows=None, start_rows=None):
+    """成装和鞋子按统计表比较，守护者只用官方整套出门装的胜率。"""
     if not styles:
         return styles
     upgrades = _best_upgrades(ITEM_UPGRADES, item_rows)
     boots = _best_upgrades(BOOT_UPGRADES, holdings_rows)
-    if not upgrades and not boots:
+    starts = _rows(start_rows)
+    if not upgrades and not boots and not starts:
         return styles
 
     metadata = metadata or {}
     replacements = {}
 
+    @lru_cache(maxsize=None)
+    def details(iid):
+        key = str(iid)
+        return {**_dict(item_metadata().get(key)), **_dict(metadata.get(key, metadata.get(iid)))}
+
     def entry(iid):
         if iid not in replacements:
-            key = str(iid)
-            details = {**_dict(item_metadata().get(key)), **_dict(metadata.get(key, metadata.get(iid)))}
-            replacements[iid] = next(_entries([{"id": iid}], {key: details}))
+            replacements[iid] = next(_entries([{"id": iid}], {str(iid): details(iid)}))
         return replacements[iid]
 
     def swap(entries, rules):
@@ -269,9 +347,11 @@ def prefer_upgrades(styles, item_rows, metadata=None, holdings_rows=None):
             items = swap(build.items, rules | boots)
             return build if items is build.items else replace(build, items=items)
         core, items, shoes = swap(build.core, rules), swap(build.items, rules), swap(build.boots, boots)
-        if core is build.core and items is build.items and shoes is build.boots:
+        ids = _guardian_starter(build, starts, details)
+        if not ids and core is build.core and items is build.items and shoes is build.boots:
             return build
-        return replace(build, core=core, items=items, boots=shoes)
+        starter = tuple(map(entry, ids)) if ids else build.starter
+        return replace(build, core=core, items=items, boots=shoes, starter=starter)
 
     builds = tuple(map(adjust, styles.builds))
     specials = tuple(map(adjust, styles.specials))
@@ -445,6 +525,7 @@ class PlaystyleCache:
         self._queued = None
         self._latest = None
         self._files = {}
+        self._briefs = None, None, {}
         self._retry = {}
         self.online = False
         self._closed = False
@@ -469,11 +550,31 @@ class PlaystyleCache:
         with self._lock:
             return self._results.get(str(hid))
 
+    def special_brief(self, hid):
+        """只读两个本地索引，不切换当前英雄、不排队、不下载英雄详情。"""
+        index = self._file("index.json", "", _guides, False)
+        special = self._file("special_index.json", "", lambda x: isinstance(x.get("entries"), list), False)
+        old_index, old_special, briefs = self._briefs
+        if index is not old_index or special is not old_special:
+            # 后台刷新会整份替换索引。选人每帧多次查询，只在索引变化后重建映射。
+            heroes = {slug: key for key, slug in _guides(index).items()}
+            briefs = {}
+            for row in special.get("entries", ()):
+                if not isinstance(row, dict):
+                    continue
+                slug = row.get("slug")
+                count = _number(row.get("methodCount"))
+                if count and isinstance(slug, str) and slug in heroes:
+                    briefs[heroes[slug]] = count, _text(row.get("entrySubtitle"), 600)
+            self._briefs = index, special, briefs
+        return briefs.get(str(hid), (0, ""))
+
     def _stats_key(self):
         # get 可能在引擎锁内调用，只读标记，不触碰资料库锁或延迟加载的统计表。
         ds = getattr(self.store, "dataset", None)
+        official = getattr(self.store, "official", None)
         return (id(ds), getattr(ds, "revision", None), getattr(ds, "updated_at", None),
-                getattr(self.store, "band", None))
+                getattr(self.store, "band", None), id(getattr(official, "snapshot", None)))
 
     def get(self, hid):
         hid = str(hid)
@@ -499,7 +600,8 @@ class PlaystyleCache:
                     data, at = raw, path.stat().st_mtime
             except (OSError, ValueError, RecursionError):
                 pass
-            self._files[name] = data, at
+            # 选人摘要与后台刷新可能同时首次读盘，不能用旧文件覆盖已经发布的新索引。
+            self._files.setdefault(name, (data, at))
         data, at = self._files[name]
         stale = not data or time.time() - at >= TTL or (stamp and data.get("_stamp") != stamp)
         if (network and self.online and not self._closed and stale and
@@ -544,7 +646,10 @@ class PlaystyleCache:
                 metadata = ChainMap(meta, item_metadata(self.store))
                 rows = self.store.hero_items(hid) if hasattr(self.store, "hero_items") else []
                 holdings = self.store.hero_item_holdings(hid) if hasattr(self.store, "hero_item_holdings") else []
-            result = prefer_upgrades(parse_hero(raw, metadata, special, site_info), rows, metadata, holdings)
+                hero = self.store.hero(hid, allow_network=False) if hasattr(self.store, "hero") else None
+                starts = _dict(_dict(hero).get("builds")).get("start")
+            result = prefer_upgrades(parse_hero(raw, metadata, special, site_info), rows, metadata, holdings,
+                                     start_rows=starts)
             with self._lock:
                 if result and (not initial or hid not in self._results):
                     if self._results.get(hid) != result:
